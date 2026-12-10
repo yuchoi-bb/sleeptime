@@ -1,0 +1,343 @@
+package com.yuchoi.sleeptime.logic
+
+import com.yuchoi.sleeptime.data.Bus
+import com.yuchoi.sleeptime.data.DayOverride
+import com.yuchoi.sleeptime.data.PlanType
+import com.yuchoi.sleeptime.data.Settings
+import com.yuchoi.sleeptime.data.SleepRecord
+import com.yuchoi.sleeptime.data.WeekdayDefault
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+
+fun LocalTime.hm(): String = format(DateTimeFormatter.ofPattern("HH:mm"))
+fun LocalDateTime.hm(): String = toLocalTime().hm()
+fun DayOfWeek.ko(): String = "월화수목금토일"[value - 1].toString()
+fun Bus.label(): String = "${time.hm()} ${destination.label}"
+fun minutesText(m: Int): String {
+    val h = m / 60
+    val mm = m % 60
+    return when {
+        h == 0 -> "${mm}분"
+        mm == 0 -> "${h}시간"
+        else -> "${h}시간 ${mm}분"
+    }
+}
+
+/** 지난주(최근 7일) 기록으로 계산한 통계 */
+data class WeekStats(
+    val recordCount: Int,
+    val avgSleepMinutes: Int?,
+    /** 씻는 날 실제 기상→버스 출발 중앙값 */
+    val leadShower: Int?,
+    /** 안 씻는 날 실제 기상→버스 출발 중앙값 */
+    val leadQuick: Int?,
+    val avgWake: LocalTime?,
+    val wakeByWeekday: Map<DayOfWeek, LocalTime>,
+)
+
+/** 특정 날짜(아침)에 대한 추천 */
+data class DayRecommendation(
+    val date: LocalDate,
+    val plan: PlanType,
+    val bus: Bus?,
+    val wakeTime: LocalTime?,
+    val wakeReason: String,
+    val bedTime: LocalDateTime?,
+    val isOverride: Boolean,
+    val shower: Boolean,
+    /** 기상 → 버스 출발까지(분) */
+    val leadMinutes: Int,
+)
+
+/** "지금 자면?" 안내 */
+data class NowGuidance(
+    val now: LocalDateTime,
+    val wakeAt: LocalDateTime,
+    val catchableBus: Bus?,
+    val catchableBusWithDest: Map<String, Bus>,
+    val morning: DayRecommendation,
+    /** 계획된 버스(있다면) 기준 여유 시간(분). 음수면 부족 */
+    val spareForPlannedBus: Int?,
+    val headline: String,
+    val detail: String,
+)
+
+/** "지금 누우면" n 주기 후 기상 옵션 */
+data class CycleOption(
+    val cycles: Int,
+    val wakeAt: LocalDateTime,
+    val sleepMinutes: Int,
+    /** 씻고 나가도 탈 수 있는 버스 (빠른 순) */
+    val showerBuses: List<Bus>,
+    /** 안 씻고 나가면 탈 수 있는 버스 (빠른 순) */
+    val quickBuses: List<Bus>,
+)
+
+data class SleepNowPlan(
+    val now: LocalDateTime,
+    val asleepAt: LocalDateTime,
+    val morning: LocalDate,
+    val options: List<CycleOption>,
+    /** 씻는 경우: 버스를 탈 수 있으면서 가장 많이 잘 수 있는 기상 + 그때 탈 첫 버스 */
+    val bestShower: Pair<CycleOption, Bus>?,
+    /** 안 씻는 경우 */
+    val bestQuick: Pair<CycleOption, Bus>?,
+)
+
+class Planner(
+    private val buses: List<Bus>,
+    private val weekdays: Map<DayOfWeek, WeekdayDefault>,
+    private val overrides: Map<LocalDate, DayOverride>,
+    private val records: List<SleepRecord>,
+    private val settings: Settings,
+) {
+    private val sortedBuses = buses.sortedBy { it.time }
+
+    fun stats(today: LocalDate): WeekStats {
+        val from = today.minusDays(7)
+        val week = records.filter { !it.date.isBefore(from) && it.date.isBefore(today.plusDays(1)) }
+
+        val sleeps = week.mapNotNull { r ->
+            val b = r.bedTime ?: return@mapNotNull null
+            val w = r.wakeTime ?: return@mapNotNull null
+            Duration.between(b, w).toMinutes().toInt().takeIf { it in 120..960 }
+        }
+
+        fun leads(shower: Boolean) = week.filter { it.shower == shower }.mapNotNull { r ->
+            val w = r.wakeTime ?: return@mapNotNull null
+            val bus = r.busId?.let { id -> buses.firstOrNull { it.id == id } } ?: return@mapNotNull null
+            Duration.between(w.toLocalTime(), bus.time).toMinutes().toInt().takeIf { it in 5..180 }
+        }
+
+        val wakes = week.mapNotNull { it.wakeTime }
+        val byDay = wakes.groupBy { it.dayOfWeek }.mapValues { (_, v) -> avgTime(v.map { it.toLocalTime() }) }
+
+        return WeekStats(
+            recordCount = week.size,
+            avgSleepMinutes = sleeps.takeIf { it.isNotEmpty() }?.average()?.toInt(),
+            leadShower = median(leads(true)),
+            leadQuick = median(leads(false)),
+            avgWake = wakes.takeIf { it.isNotEmpty() }?.let { avgTime(it.map { w -> w.toLocalTime() }) },
+            wakeByWeekday = byDay,
+        )
+    }
+
+    /** 정류장까지 이동 + 대기 여유(분) */
+    val walkAndBuffer: Int get() = settings.walkMinutes + settings.bufferMinutes
+
+    /** 그날 아침에 씻는지: 날짜 선택 > 요일 기본값 */
+    fun showerOn(date: LocalDate): Boolean =
+        overrides[date]?.shower ?: weekdays[date.dayOfWeek]?.shower ?: true
+
+    /** 준비시간(분): 씻으면 30, 안 씻으면 10 (설정값) */
+    fun prepFor(shower: Boolean): Int = if (shower) settings.prepShowerMinutes else settings.prepQuickMinutes
+
+    /**
+     * 기상 → 버스 출발까지 필요한 총 시간(분) = 준비(씻기 여부) + 도보 + 여유.
+     * 지난주에 같은 조건(씻음/안 씻음)으로 '탄 버스'가 기록된 날이 있으면 실제 기록 중앙값을 우선 사용.
+     */
+    fun leadMinutes(date: LocalDate, today: LocalDate = date.minusDays(1)): Int {
+        val shower = showerOn(date)
+        val st = stats(today)
+        val learned = if (shower) st.leadShower else st.leadQuick
+        return learned ?: (prepFor(shower) + walkAndBuffer)
+    }
+
+    /** 씻기 여부별 기상→버스 출발(분). 지난주 같은 조건 기록이 있으면 그 값 */
+    fun leadFor(shower: Boolean, today: LocalDate): Int {
+        val st = stats(today)
+        return (if (shower) st.leadShower else st.leadQuick) ?: (prepFor(shower) + walkAndBuffer)
+    }
+
+    /**
+     * 지금 누우면: 잠드는 시간(15분) 후부터 주기(90분) 단위로 깨는 시각을 계산하고,
+     * 각 기상 시각에 씻음/안 씻음으로 탈 수 있는 버스를 찾는다.
+     */
+    fun sleepNowPlan(now: LocalDateTime, cycleRange: IntRange = 3..6): SleepNowPlan {
+        val today = now.toLocalDate()
+        val morning = nextMorning(now)
+        val asleep = now.plusMinutes(settings.fallAsleepMinutes.toLong())
+        val leadS = leadFor(true, today)
+        val leadQ = leadFor(false, today)
+        val options = cycleRange.map { n ->
+            val sleep = n * settings.cycleMinutes
+            val wake = asleep.plusMinutes(sleep.toLong())
+            fun catchable(lead: Int): List<Bus> {
+                if (wake.toLocalDate() != morning) return emptyList()
+                val ready = wake.plusMinutes(lead.toLong())
+                if (ready.toLocalDate() != morning) return emptyList()
+                return sortedBuses.filter { !it.time.isBefore(ready.toLocalTime()) }
+            }
+            CycleOption(n, wake, sleep, catchable(leadS), catchable(leadQ))
+        }
+        fun best(pick: (CycleOption) -> List<Bus>) =
+            options.filter { pick(it).isNotEmpty() }.maxByOrNull { it.cycles }?.let { it to pick(it).first() }
+        return SleepNowPlan(now, asleep, morning, options, best { it.showerBuses }, best { it.quickBuses })
+    }
+
+    /** 위젯/요약용 한 줄 */
+    fun sleepNowSummary(plan: SleepNowPlan): String {
+        val s = plan.bestShower
+        val q = plan.bestQuick
+        return when {
+            s == null && q == null -> "지금 누우면 주기에 맞춰선 버스를 못 타요"
+            else -> buildString {
+                s?.let { (o, b) -> append("🚿 ${o.wakeAt.hm()} 기상(${o.cycles}주기) → ${b.label()}") }
+                if (s != null && q != null) append("\n")
+                q?.let { (o, b) -> append("💨 ${o.wakeAt.hm()} 기상(${o.cycles}주기) → ${b.label()}") }
+            }
+        }
+    }
+
+    /** 이 버스를 타려면 집에서 나서야 하는 시각 */
+    fun leaveHomeAt(bus: Bus): LocalTime = bus.time.minusMinutes(walkAndBuffer.toLong())
+
+    private fun sleepNeed(): Long = (settings.targetSleepMinutes + settings.fallAsleepMinutes).toLong()
+
+    /** 이 버스를 타려면 몇 시에 누워야 하는지 */
+    fun bedTimeForBus(bus: Bus, date: LocalDate, today: LocalDate = date.minusDays(1)): LocalDateTime =
+        date.atTime(bus.time).minusMinutes(leadMinutes(date, today).toLong()).minusMinutes(sleepNeed())
+
+    fun recommend(date: LocalDate, today: LocalDate = date.minusDays(1)): DayRecommendation {
+        val override = overrides[date]
+        val def = weekdays[date.dayOfWeek] ?: WeekdayDefault(date.dayOfWeek)
+        val plan = override?.plan ?: def.plan
+        val busId = if (override != null) override.busId else def.busId
+        val explicitWake = override?.wakeTime ?: def.wakeTime
+        val st = stats(today)
+        val shower = showerOn(date)
+        val prep = leadMinutes(date, today)
+
+        var bus: Bus? = null
+        var wake: LocalTime? = null
+        var reason = ""
+
+        val fallbackWake: Pair<LocalTime, String>? = when {
+            explicitWake != null && override?.wakeTime != null -> explicitWake to "직접 입력한 기상시간"
+            explicitWake != null -> explicitWake to "${date.dayOfWeek.ko()}요일 기본 기상시간"
+            st.wakeByWeekday[date.dayOfWeek] != null ->
+                st.wakeByWeekday.getValue(date.dayOfWeek) to "지난주 ${date.dayOfWeek.ko()}요일 기상 기록"
+            st.avgWake != null -> st.avgWake to "지난주 평균 기상시간"
+            else -> null
+        }
+
+        when (plan) {
+            PlanType.BUS -> {
+                bus = busId?.let { id -> sortedBuses.firstOrNull { it.id == id } }
+                if (bus == null) {
+                    // 버스를 고르지 않았으면: 기상시간으로 탈 수 있는 첫 버스, 그것도 없으면 첫 버스
+                    bus = fallbackWake?.let { (w, _) -> firstCatchable(w, prep) } ?: sortedBuses.firstOrNull()
+                }
+                if (bus != null) {
+                    wake = bus.time.minusMinutes(prep.toLong())
+                    reason = "${bus.label()} 버스 · ${leaveHomeAt(bus).hm()} 집에서 출발 (${if (shower) "씻고" else "안 씻고"} 기상 후 ${minutesText(prep)})"
+                } else if (fallbackWake != null) {
+                    wake = fallbackWake.first
+                    reason = fallbackWake.second
+                }
+            }
+            PlanType.SWIM, PlanType.AUTO, PlanType.OFF -> {
+                if (fallbackWake != null && !(plan == PlanType.OFF && explicitWake == null)) {
+                    wake = fallbackWake.first
+                    reason = fallbackWake.second
+                }
+                if (plan == PlanType.AUTO && wake != null) {
+                    bus = firstCatchable(wake, prep)
+                }
+            }
+        }
+
+        val bed = wake?.let { date.atTime(it).minusMinutes(sleepNeed()) }
+        return DayRecommendation(date, plan, bus, wake, reason, bed, override != null, shower, prep)
+    }
+
+    fun firstCatchable(wake: LocalTime, prep: Int): Bus? {
+        val ready = wake.plusMinutes(prep.toLong())
+        // 자정을 넘기는 경우(새벽) 단순 비교가 깨지지 않도록 아침 시간대만 고려
+        return sortedBuses.firstOrNull { !it.time.isBefore(ready) && !ready.isBefore(wake) }
+    }
+
+    fun nextMorning(now: LocalDateTime): LocalDate =
+        if (now.hour < 4) now.toLocalDate() else now.toLocalDate().plusDays(1)
+
+    fun guidanceNow(now: LocalDateTime): NowGuidance {
+        val today = now.toLocalDate()
+        val wakeAt = now.plusMinutes(sleepNeed())
+        val morningDate = nextMorning(now)
+        val morning = recommend(morningDate, today)
+        val prep = morning.leadMinutes
+
+        val sameMorning = wakeAt.toLocalDate() == morningDate
+        val catchable = if (sameMorning) firstCatchable(wakeAt.toLocalTime(), prep) else null
+        val ready = wakeAt.toLocalTime().plusMinutes(prep.toLong())
+        val byDest = if (sameMorning) {
+            sortedBuses.filter { !it.time.isBefore(ready) }
+                .groupBy { it.destination.label }.mapValues { it.value.first() }
+        } else emptyMap()
+
+        val planned = morning.bus.takeIf { morning.plan == PlanType.BUS }
+        val spare = planned?.let { b ->
+            if (!sameMorning) null
+            else Duration.between(ready, b.time).toMinutes().toInt()
+        }
+
+        val day = "${morningDate.monthValue}/${morningDate.dayOfMonth}(${morningDate.dayOfWeek.ko()})"
+        val headline: String
+        val detail: String
+        when {
+            morning.plan == PlanType.SWIM -> {
+                headline = "$day 수영 가는 날 · 지금 자면 ${wakeAt.hm()} 기상"
+                detail = morning.bedTime?.let { "권장 취침 ${it.hm()} (${morning.wakeTime?.hm()} 기상)" }
+                    ?: "버스 안 타는 날이에요"
+            }
+            morning.plan == PlanType.OFF -> {
+                headline = "$day 쉬는 날 · 지금 자면 ${wakeAt.hm()} 기상"
+                detail = morning.bedTime?.let { "권장 취침 ${it.hm()}" } ?: "푹 자세요 😴"
+            }
+            sortedBuses.isEmpty() -> {
+                headline = "지금 자면 ${wakeAt.hm()} 기상"
+                detail = morning.bedTime?.let { "권장 취침 ${it.hm()} · 버스를 등록해 보세요" } ?: "버스를 등록해 보세요"
+            }
+            planned != null && spare != null -> {
+                headline = if (spare >= 0) "지금 자면 ${planned.label()} 버스 OK ✅"
+                else "지금 자면 ${planned.label()} 버스는 ${-spare}분 부족 ⚠️"
+                detail = buildString {
+                    append("${wakeAt.hm()} 기상")
+                    if (spare >= 0) append(" · 여유 ${minutesText(spare)}")
+                    else catchable?.let { append(" → ${it.label()} 가능") }
+                    morning.bedTime?.let { append(" · 권장 취침 ${it.hm()}") }
+                }
+            }
+            catchable != null -> {
+                headline = "지금 자면 ${catchable.label()} 버스 탈 수 있어요"
+                detail = buildString {
+                    append("${wakeAt.hm()} 기상 · ${leaveHomeAt(catchable).hm()} 집에서 출발")
+                    morning.bedTime?.let { append(" · 권장 취침 ${it.hm()}") }
+                }
+            }
+            else -> {
+                headline = "지금 자면 아침 버스를 모두 놓쳐요 ⚠️"
+                detail = "${wakeAt.hm()} 기상 · 마지막 버스 ${sortedBuses.last().label()}"
+            }
+        }
+
+        return NowGuidance(now, wakeAt, catchable, byDest, morning, spare, headline, detail)
+    }
+
+    companion object {
+        fun avgTime(times: List<LocalTime>): LocalTime {
+            val avg = times.map { it.toSecondOfDay().toLong() }.average().toLong()
+            return LocalTime.ofSecondOfDay(avg).withSecond(0).withNano(0)
+        }
+
+        fun median(xs: List<Int>): Int? {
+            if (xs.isEmpty()) return null
+            val s = xs.sorted()
+            return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2
+        }
+    }
+}

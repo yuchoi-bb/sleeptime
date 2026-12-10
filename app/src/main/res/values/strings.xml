@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Koala</string>
+    <string name="widget_desc">지금 자면 몇 시 버스를 탈 수 있는지 알려줘요</string>
+</resources>

@@ -1,0 +1,680 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package com.yuchoi.sleeptime.ui
+
+import android.app.TimePickerDialog
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yuchoi.sleeptime.BuildConfig
+import com.yuchoi.sleeptime.data.Bus
+import com.yuchoi.sleeptime.data.DayOverride
+import com.yuchoi.sleeptime.data.Destination
+import com.yuchoi.sleeptime.data.PlanType
+import com.yuchoi.sleeptime.data.SleepRecord
+import com.yuchoi.sleeptime.data.Store
+import com.yuchoi.sleeptime.data.WeekdayDefault
+import com.yuchoi.sleeptime.logic.DayRecommendation
+import com.yuchoi.sleeptime.logic.Planner
+import com.yuchoi.sleeptime.logic.hm
+import com.yuchoi.sleeptime.logic.ko
+import com.yuchoi.sleeptime.logic.label
+import com.yuchoi.sleeptime.logic.minutesText
+import com.yuchoi.sleeptime.update.ReleaseInfo
+import com.yuchoi.sleeptime.update.Updater
+import com.yuchoi.sleeptime.widget.SleepWidget
+import kotlinx.coroutines.delay
+import java.io.File
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+
+private enum class Tab(val title: String) { HOME("오늘"), WEEK("요일"), BUS("버스"), LOG("기록"), SETTINGS("설정") }
+
+/** 데이터가 바뀔 때마다 rev 를 올려 화면을 다시 그림 */
+private class AppState(val store: Store, val context: Context) {
+    var rev by mutableIntStateOf(0)
+    fun changed() {
+        rev++
+        SleepWidget.refreshAll(context)
+    }
+    fun planner() = Planner(store.buses(), store.weekdayDefaults(), store.overrides(), store.records(), store.settings())
+}
+
+@Composable
+fun App(resumeTick: Int) {
+    val context = LocalContext.current
+    val state = remember { AppState(Store(context), context.applicationContext) }
+    var tab by remember { mutableStateOf(Tab.HOME) }
+    // 1분마다 현재 시각 갱신
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(resumeTick) {
+        while (true) {
+            now = LocalDateTime.now()
+            delay(60_000)
+        }
+    }
+
+    SleepTheme {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    Tab.entries.forEach { t ->
+                        NavigationBarItem(
+                            selected = tab == t,
+                            onClick = { tab = t },
+                            icon = {
+                                Icon(
+                                    when (t) {
+                                        Tab.HOME -> Icons.Filled.Home
+                                        Tab.WEEK -> Icons.Filled.DateRange
+                                        Tab.BUS -> Icons.Filled.Place
+                                        Tab.LOG -> Icons.Filled.List
+                                        Tab.SETTINGS -> Icons.Filled.Settings
+                                    }, contentDescription = t.title
+                                )
+                            },
+                            label = { Text(t.title) },
+                        )
+                    }
+                }
+            },
+        ) { pad ->
+            val r = state.rev // 읽어서 재구성 트리거
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                UpdateBanner(state, resumeTick)
+                when (tab) {
+                    Tab.HOME -> HomeScreen(state, now, r)
+                    Tab.WEEK -> WeekScreen(state, r)
+                    Tab.BUS -> BusScreen(state, r)
+                    Tab.LOG -> LogScreen(state, r)
+                    Tab.SETTINGS -> SettingsScreen(state, r)
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 공통
+
+private fun pickTime(context: Context, initial: LocalTime?, onPicked: (LocalTime) -> Unit) {
+    val t = initial ?: LocalTime.of(7, 0)
+    TimePickerDialog(context, { _, h, m -> onPicked(LocalTime.of(h, m)) }, t.hour, t.minute, true).show()
+}
+
+@Composable
+private fun SectionCard(title: String? = null, content: @Composable () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            if (title != null) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Muted(text: String) =
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+
+@Composable
+private fun PlanPicker(
+    plan: PlanType,
+    busId: String?,
+    buses: List<Bus>,
+    onChange: (PlanType, String?) -> Unit,
+) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PlanType.entries.forEach { p ->
+            FilterChip(selected = plan == p, onClick = { onChange(p, if (p == PlanType.BUS) busId else null) }, label = { Text(p.label) })
+        }
+    }
+    if (plan == PlanType.BUS) {
+        if (buses.isEmpty()) {
+            Muted("버스 탭에서 버스를 먼저 등록하세요")
+        } else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = busId == null, onClick = { onChange(PlanType.BUS, null) }, label = { Text("알아서") })
+                buses.forEach { b ->
+                    FilterChip(selected = busId == b.id, onClick = { onChange(PlanType.BUS, b.id) }, label = { Text(b.label()) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShowerPicker(shower: Boolean, prepShower: Int, prepQuick: Int, onChange: (Boolean) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(selected = shower, onClick = { onChange(true) }, label = { Text("🚿 씻음 (${prepShower}분)") })
+        FilterChip(selected = !shower, onClick = { onChange(false) }, label = { Text("💨 안 씻음 (${prepQuick}분)") })
+    }
+}
+
+private fun dayText(d: LocalDate) = "${d.monthValue}/${d.dayOfMonth}(${d.dayOfWeek.ko()})"
+
+@Composable
+private fun RecommendationText(rec: DayRecommendation) {
+    when {
+        rec.plan == PlanType.SWIM -> Text("🏊 수영 가는 날 · 버스 안 탐", fontWeight = FontWeight.Bold)
+        rec.plan == PlanType.OFF -> Text("🛋 쉬는 날", fontWeight = FontWeight.Bold)
+        rec.bus != null -> Text("🚌 ${rec.bus.label()} 버스 (${rec.bus.destination.label} 행)", fontWeight = FontWeight.Bold)
+    }
+    if (rec.wakeTime != null && rec.bedTime != null) {
+        Text("⏰ 기상 ${rec.wakeTime.hm()}  ·  🌙 권장 취침 ${rec.bedTime.hm()}", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary)
+        Muted("기준: ${rec.wakeReason}")
+    } else {
+        Muted("정해진 기상시간이 없어요. 요일 탭에서 기본 기상시간을 넣거나 기록을 쌓아주세요.")
+    }
+}
+
+// ------------------------------------------------------------------ 홈
+
+@Composable
+private fun HomeScreen(state: AppState, now: LocalDateTime, rev: Int) {
+    val planner = remember(rev, now) { state.planner() }
+    val g = remember(rev, now) { planner.guidanceNow(now) }
+    val sn = remember(rev, now) { planner.sleepNowPlan(now) }
+    val stats = remember(rev, now) { planner.stats(now.toLocalDate()) }
+    val buses = remember(rev) { state.store.buses() }
+    val settings = remember(rev) { state.store.settings() }
+    val morning = g.morning.date
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            ) {
+                Column(Modifier.padding(20.dp)) {
+                    Muted("지금 ${now.hm()} · 바로 자면")
+                    Spacer(Modifier.height(4.dp))
+                    Text(g.headline, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(g.detail, style = MaterialTheme.typography.bodyLarge)
+                    if (g.catchableBusWithDest.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Muted("목적지별 탈 수 있는 첫 버스: " +
+                            g.catchableBusWithDest.values.sortedBy { it.time }.joinToString(" · ") { it.label() })
+                    }
+                }
+            }
+        }
+
+        item { SleepNowCard(sn, now) }
+
+        item {
+            SectionCard("${dayText(morning)} 아침 계획") {
+                val ov = state.store.overrides()[morning]
+                val wd = state.store.weekdayDefaults().getValue(morning.dayOfWeek)
+                PlanPicker(
+                    plan = g.morning.plan,
+                    busId = ov?.busId ?: wd.busId.takeIf { ov == null },
+                    buses = buses,
+                ) { p, b ->
+                    state.store.saveOverride(DayOverride(morning, p, b, ov?.wakeTime, ov?.shower), morning)
+                    state.changed()
+                }
+                Spacer(Modifier.height(4.dp))
+                ShowerPicker(g.morning.shower, settings.prepShowerMinutes, settings.prepQuickMinutes) { sh ->
+                    val base = ov ?: DayOverride(morning, wd.plan, wd.busId, null)
+                    state.store.saveOverride(base.copy(shower = sh), morning)
+                    state.changed()
+                }
+                if (g.morning.isOverride) {
+                    TextButton(onClick = { state.store.saveOverride(null, morning); state.changed() }) {
+                        Text("요일 기본값으로 되돌리기")
+                    }
+                } else {
+                    Muted("선택하지 않으면 ${morning.dayOfWeek.ko()}요일 기본값/지난주 기록으로 안내해요")
+                }
+                Spacer(Modifier.height(8.dp))
+                RecommendationText(g.morning)
+            }
+        }
+
+        item {
+            SectionCard("기록하기") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val d = planner.nextMorning(LocalDateTime.now())
+                        val old = state.store.records().firstOrNull { it.date == d }
+                        state.store.saveRecord((old ?: SleepRecord(d)).copy(bedTime = LocalDateTime.now().withSecond(0).withNano(0)))
+                        state.changed()
+                    }) { Text("🌙 지금 잘게요") }
+                    OutlinedButton(onClick = {
+                        val n = LocalDateTime.now().withSecond(0).withNano(0)
+                        val d = n.toLocalDate()
+                        val old = state.store.records().firstOrNull { it.date == d }
+                        val todayRec = planner.recommend(d, d.minusDays(1))
+                        val busId = old?.busId ?: todayRec.bus?.id?.takeIf { todayRec.plan == PlanType.BUS }
+                        state.store.saveRecord((old ?: SleepRecord(d)).copy(wakeTime = n, busId = busId, shower = old?.shower ?: todayRec.shower))
+                        state.changed()
+                    }) { Text("☀️ 일어났어요") }
+                }
+                Spacer(Modifier.height(6.dp))
+                Muted("기록이 쌓이면 지난주 기상시간·준비시간으로 더 정확하게 안내해요")
+            }
+        }
+
+        item {
+            SectionCard("지난주 요약") {
+                if (stats.recordCount == 0) {
+                    Muted("아직 지난 7일 기록이 없어요")
+                } else {
+                    Text("기록 ${stats.recordCount}일")
+                    stats.avgWake?.let { Text("평균 기상 ${it.hm()}") }
+                    stats.avgSleepMinutes?.let {
+                        Text("평균 수면 ${minutesText(it)} (목표 ${minutesText(settings.targetSleepMinutes)})")
+                    }
+                    Text("기상→버스(씻는 날) " + (stats.leadShower?.let { "${minutesText(it)} (기록 기준)" }
+                        ?: "${minutesText(planner.prepFor(true) + planner.walkAndBuffer)} (기본값)"))
+                    Text("기상→버스(안 씻는 날) " + (stats.leadQuick?.let { "${minutesText(it)} (기록 기준)" }
+                        ?: "${minutesText(planner.prepFor(false) + planner.walkAndBuffer)} (기본값)"))
+                    if (stats.wakeByWeekday.isNotEmpty()) {
+                        Muted(DayOfWeek.entries.mapNotNull { d -> stats.wakeByWeekday[d]?.let { "${d.ko()} ${it.hm()}" } }
+                            .joinToString(" · "))
+                    }
+                }
+            }
+        }
+
+        if (buses.isNotEmpty()) {
+            item {
+                SectionCard("${dayText(morning)} 버스별 취침 시간") {
+                    buses.forEach { b ->
+                        val bed = planner.bedTimeForBus(b, morning, now.toLocalDate())
+                        val ok = !bed.isBefore(now)
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${b.time.hm()} ${b.destination.label}행", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                            Text(
+                                "${bed.hm()}까지 자기" + if (ok) "" else " (지남)",
+                                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+private fun SleepNowCard(sn: com.yuchoi.sleeptime.logic.SleepNowPlan, now: LocalDateTime) {
+    SectionCard("지금 누우면? (${sn.asleepAt.hm()} 잠듦 기준)") {
+        Muted("잠드는 데 걸리는 시간 후 90분 주기가 끝나는 시각에 깨는 게 개운해요")
+        Spacer(Modifier.height(8.dp))
+        sn.bestShower?.let { (o, b) ->
+            Text("🚿 씻으면: ${o.wakeAt.hm()} 기상 (${o.cycles}주기 · ${minutesText(o.sleepMinutes)}) → ${b.label()}",
+                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        } ?: Text("🚿 씻으면: 주기에 맞춰 탈 수 있는 버스가 없어요", color = MaterialTheme.colorScheme.error)
+        sn.bestQuick?.let { (o, b) ->
+            Text("💨 안 씻으면: ${o.wakeAt.hm()} 기상 (${o.cycles}주기 · ${minutesText(o.sleepMinutes)}) → ${b.label()}",
+                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        } ?: Text("💨 안 씻으면: 주기에 맞춰 탈 수 있는 버스가 없어요", color = MaterialTheme.colorScheme.error)
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(6.dp))
+        sn.options.forEach { o ->
+            val best = o == sn.bestShower?.first || o == sn.bestQuick?.first
+            Column(Modifier.padding(vertical = 3.dp)) {
+                Text("${o.cycles}주기 · ${o.wakeAt.hm()} 기상 (${minutesText(o.sleepMinutes)})" + if (best) "  ⭐" else "",
+                    fontWeight = if (best) FontWeight.Bold else FontWeight.Normal)
+                Muted("  🚿 " + (o.showerBuses.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.label() } ?: "탈 수 있는 버스 없음"))
+                Muted("  💨 " + (o.quickBuses.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.label() } ?: "탈 수 있는 버스 없음"))
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 요일
+
+@Composable
+private fun WeekScreen(state: AppState, rev: Int) {
+    val context = LocalContext.current
+    val defaults = remember(rev) { state.store.weekdayDefaults() }
+    val buses = remember(rev) { state.store.buses() }
+    val planner = remember(rev) { state.planner() }
+    val settings = remember(rev) { state.store.settings() }
+    val today = LocalDate.now()
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Muted("요일마다 기본 기상시간과 그날 할 일을 정해두세요. 기상시간이 없는 날은 비워두면 지난주 기록으로 추정해요.") }
+        items(DayOfWeek.entries.toList()) { day ->
+            val w = defaults.getValue(day)
+            val next = (1..7).map { today.plusDays(it.toLong()) }.first { it.dayOfWeek == day }
+            val rec = planner.recommend(next, today)
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${day.ko()}요일", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        pickTime(context, w.wakeTime) { t -> state.store.saveWeekdayDefault(w.copy(wakeTime = t)); state.changed() }
+                    }) { Text(w.wakeTime?.let { "기상 ${it.hm()}" } ?: "기상시간 없음") }
+                    if (w.wakeTime != null) {
+                        TextButton(onClick = { state.store.saveWeekdayDefault(w.copy(wakeTime = null)); state.changed() }) { Text("지우기") }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                PlanPicker(w.plan, w.busId, buses) { p, b ->
+                    state.store.saveWeekdayDefault(w.copy(plan = p, busId = b)); state.changed()
+                }
+                Spacer(Modifier.height(4.dp))
+                ShowerPicker(w.shower, settings.prepShowerMinutes, settings.prepQuickMinutes) { sh ->
+                    state.store.saveWeekdayDefault(w.copy(shower = sh)); state.changed()
+                }
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(6.dp))
+                Muted("다음 ${dayText(next)} 안내")
+                RecommendationText(rec)
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 버스
+
+@Composable
+private fun BusScreen(state: AppState, rev: Int) {
+    val context = LocalContext.current
+    val buses = remember(rev) { state.store.buses() }
+    val planner = remember(rev) { state.planner() }
+    val tomorrow = LocalDate.now().plusDays(1)
+    val prep = remember(rev) { planner.leadMinutes(tomorrow, LocalDate.now()) }
+    val showerTomorrow = remember(rev) { planner.showerOn(tomorrow) }
+    var newTime by remember { mutableStateOf(LocalTime.of(7, 30)) }
+    var newDest by remember { mutableStateOf(Destination.H1) }
+    var memo by remember { mutableStateOf("") }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            SectionCard("버스 추가") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { pickTime(context, newTime) { newTime = it } }) { Text("출발 ${newTime.hm()}") }
+                    Destination.entries.forEach { d ->
+                        FilterChip(selected = newDest == d, onClick = { newDest = d }, label = { Text("${d.label}행") })
+                    }
+                }
+                OutlinedTextField(memo, { memo = it }, label = { Text("메모 (정류장 등, 선택)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    state.store.addBus(newTime, newDest, memo.trim()); memo = ""; state.changed()
+                }) { Text("추가") }
+            }
+        }
+        item { Muted("내일(${if (showerTomorrow) "씻는 날" else "안 씻는 날"}) 기상→버스 ${minutesText(prep)} (준비+도보+여유) · 수면 목표 ${minutesText(state.store.settings().targetSleepMinutes)} 기준") }
+        items(buses, key = { it.id }) { b ->
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${b.time.hm()}  ${b.destination.label}행", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        if (b.memo.isNotEmpty()) Muted(b.memo)
+                        val bed = planner.bedTimeForBus(b, tomorrow)
+                        Text("이 버스 타려면 ${b.time.minusMinutes(prep.toLong()).hm()} 기상 · ${bed.hm()}에 자야 해요",
+                            color = MaterialTheme.colorScheme.primary)
+                        Muted("${planner.leaveHomeAt(b).hm()} 집에서 출발 → ${state.store.settings().stopName} 정류장")
+                    }
+                    IconButton(onClick = { state.store.deleteBus(b.id); state.changed() }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "삭제")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 기록
+
+@Composable
+private fun LogScreen(state: AppState, rev: Int) {
+    val context = LocalContext.current
+    val records = remember(rev) { state.store.records() }
+    val buses = remember(rev) { state.store.buses() }
+    var editing by remember { mutableStateOf<SleepRecord?>(null) }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Muted("날짜는 일어난 날 기준이에요")
+                Spacer(Modifier.weight(1f))
+                Button(onClick = {
+                    val d = LocalDate.now()
+                    editing = records.firstOrNull { it.date == d } ?: SleepRecord(d)
+                }) { Text("오늘 기록") }
+            }
+        }
+        if (records.isEmpty()) item { Muted("아직 기록이 없어요. 오늘 탭의 '지금 잘게요/일어났어요' 버튼을 써보세요.") }
+        items(records, key = { it.date.toString() }) { r ->
+            val bus = r.busId?.let { id -> buses.firstOrNull { it.id == id } }
+            SectionCard {
+                Row(Modifier.clickable { editing = r }, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(dayText(r.date), fontWeight = FontWeight.Bold)
+                        Text("취침 ${r.bedTime?.let { "${it.dayOfMonth}일 ${it.hm()}" } ?: "-"}  ·  기상 ${r.wakeTime?.hm() ?: "-"}")
+                        if (r.bedTime != null && r.wakeTime != null) {
+                            Muted("수면 ${minutesText(java.time.Duration.between(r.bedTime, r.wakeTime).toMinutes().toInt().coerceAtLeast(0))}")
+                        }
+                        bus?.let { Muted("탄 버스 ${it.label()}") }
+                        r.shower?.let { Muted(if (it) "🚿 씻음" else "💨 안 씻음") }
+                    }
+                    IconButton(onClick = { state.store.deleteRecord(r.date); state.changed() }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "삭제")
+                    }
+                }
+            }
+        }
+    }
+
+    editing?.let { e ->
+        var rec by remember(e) { mutableStateOf(e) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("${dayText(rec.date)} 기록") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        pickTime(context, rec.bedTime?.toLocalTime() ?: LocalTime.of(23, 30)) { t ->
+                            // 정오 이후 시각이면 전날 밤으로 간주
+                            val day = if (t.hour >= 12) rec.date.minusDays(1) else rec.date
+                            rec = rec.copy(bedTime = day.atTime(t))
+                        }
+                    }) { Text("취침 ${rec.bedTime?.hm() ?: "선택"}") }
+                    OutlinedButton(onClick = {
+                        pickTime(context, rec.wakeTime?.toLocalTime()) { t -> rec = rec.copy(wakeTime = rec.date.atTime(t)) }
+                    }) { Text("기상 ${rec.wakeTime?.hm() ?: "선택"}") }
+                    Text("아침에 씻었나요?")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = rec.shower == true, onClick = { rec = rec.copy(shower = true) }, label = { Text("🚿 씻음") })
+                        FilterChip(selected = rec.shower == false, onClick = { rec = rec.copy(shower = false) }, label = { Text("💨 안 씻음") })
+                    }
+                    Text("탄 버스")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = rec.busId == null, onClick = { rec = rec.copy(busId = null) }, label = { Text("안 탐") })
+                        buses.forEach { b ->
+                            FilterChip(selected = rec.busId == b.id, onClick = { rec = rec.copy(busId = b.id) }, label = { Text(b.label()) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { state.store.saveRecord(rec); editing = null; state.changed() }) { Text("저장") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("취소") } },
+        )
+    }
+}
+
+// ------------------------------------------------------------------ 설정
+
+@Composable
+private fun MinutesRow(label: String, value: Int, step: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(label, Modifier.weight(1f))
+        TextButton(onClick = { onChange((value - step).coerceAtLeast(min)) }) { Text("−", fontSize = 20.sp) }
+        Text(minutesText(value), Modifier.width(90.dp), fontWeight = FontWeight.Bold)
+        TextButton(onClick = { onChange((value + step).coerceAtMost(max)) }) { Text("+", fontSize = 20.sp) }
+    }
+}
+
+@Composable
+private fun SettingsScreen(state: AppState, rev: Int) {
+    val s = remember(rev) { state.store.settings() }
+    fun save(n: com.yuchoi.sleeptime.data.Settings) { state.store.saveSettings(n); state.changed() }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            SectionCard("수면") {
+                MinutesRow("목표 수면시간", s.targetSleepMinutes, 15, 240, 720) { save(s.copy(targetSleepMinutes = it)) }
+                MinutesRow("잠드는 데 걸리는 시간", s.fallAsleepMinutes, 5, 0, 90) { save(s.copy(fallAsleepMinutes = it)) }
+                MinutesRow("수면 주기 길이", s.cycleMinutes, 5, 70, 120) { save(s.copy(cycleMinutes = it)) }
+                MinutesRow("준비시간 · 씻는 날", s.prepShowerMinutes, 5, 0, 120) { save(s.copy(prepShowerMinutes = it)) }
+                MinutesRow("준비시간 · 안 씻는 날", s.prepQuickMinutes, 5, 0, 120) { save(s.copy(prepQuickMinutes = it)) }
+                MinutesRow("집→${s.stopName} 도보", s.walkMinutes, 1, 0, 60) { save(s.copy(walkMinutes = it)) }
+                MinutesRow("정류장 도착 여유", s.bufferMinutes, 1, 0, 30) { save(s.copy(bufferMinutes = it)) }
+                Muted("기상→버스 출발 = 준비 + 도보 + 여유 → 씻으면 ${minutesText(s.prepShowerMinutes + s.walkMinutes + s.bufferMinutes)}, " +
+                    "안 씻으면 ${minutesText(s.prepQuickMinutes + s.walkMinutes + s.bufferMinutes)}. " +
+                    "지난주에 '탄 버스'가 기록된 날이 있으면 실제 기록(중앙값)을 우선 사용해요.")
+            }
+        }
+        item {
+            SectionCard("앱 업데이트") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("실행 시 새 버전 자동 다운로드", Modifier.weight(1f))
+                    Switch(checked = s.autoUpdate, onCheckedChange = { save(s.copy(autoUpdate = it)) })
+                }
+                Muted("현재 버전 ${BuildConfig.VERSION_NAME} · github.com/${BuildConfig.UPDATE_REPO}")
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 업데이트 배너
+
+private sealed interface UpdateUi {
+    data object Idle : UpdateUi
+    data class Downloading(val release: ReleaseInfo) : UpdateUi
+    data class Ready(val release: ReleaseInfo, val file: File) : UpdateUi
+    data class Failed(val msg: String) : UpdateUi
+}
+
+@Composable
+private fun UpdateBanner(state: AppState, resumeTick: Int) {
+    val context = LocalContext.current
+    // resumeTick 이 바뀌면(설치 권한 화면에서 돌아오면) 버튼 문구를 다시 계산
+    val canInstall = remember(resumeTick) { Updater.canInstall(context) }
+    var ui by remember { mutableStateOf<UpdateUi>(UpdateUi.Idle) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var checked by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (checked || !state.store.settings().autoUpdate) return@LaunchedEffect
+        checked = true
+        val rel = runCatching { Updater.checkLatest() }.getOrNull() ?: return@LaunchedEffect
+        if (!Updater.isNewer(rel.version)) return@LaunchedEffect
+        val existing = Updater.apkFile(context, rel)
+        if (existing.exists() && existing.length() > 0) {
+            ui = UpdateUi.Ready(rel, existing)
+            return@LaunchedEffect
+        }
+        ui = UpdateUi.Downloading(rel)
+        ui = runCatching { Updater.download(context, rel) { progress = it } }
+            .fold({ UpdateUi.Ready(rel, it) }, { UpdateUi.Failed(it.message ?: "다운로드 실패") })
+    }
+
+    val cur = ui
+    if (dismissed || cur is UpdateUi.Idle) return
+    Card(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            when (cur) {
+                is UpdateUi.Downloading -> {
+                    Text("새 버전 ${cur.release.version} 다운로드 중…")
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                }
+                is UpdateUi.Ready -> {
+                    Text("새 버전 ${cur.release.version} 준비 완료", fontWeight = FontWeight.Bold)
+                    if (cur.release.notes.isNotBlank()) Muted(cur.release.notes.take(200))
+                    Row {
+                        Button(onClick = {
+                            if (Updater.canInstall(context)) Updater.install(context, cur.file)
+                            else Updater.openInstallPermissionSettings(context)
+                        }) { Text(if (canInstall) "지금 설치" else "설치 권한 허용하기") }
+                        TextButton(onClick = { dismissed = true }) { Text("나중에") }
+                    }
+                }
+                is UpdateUi.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("업데이트 실패: ${cur.msg}", Modifier.weight(1f))
+                    TextButton(onClick = { dismissed = true }) { Text("닫기") }
+                }
+                UpdateUi.Idle -> Unit
+            }
+        }
+    }
+}

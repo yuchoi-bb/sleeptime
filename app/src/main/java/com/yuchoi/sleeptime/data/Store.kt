@@ -1,0 +1,162 @@
+package com.yuchoi.sleeptime.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.util.UUID
+
+/** SharedPreferences + JSON 으로 저장하는 단순 저장소 */
+class Store(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("sleeptime", Context.MODE_PRIVATE)
+
+    // ---------- buses ----------
+    fun buses(): List<Bus> = arr("buses").map {
+        Bus(
+            id = it.getString("id"),
+            time = LocalTime.parse(it.getString("time")),
+            destination = runCatching { Destination.valueOf(it.getString("dest")) }.getOrDefault(Destination.H1),
+            memo = it.optString("memo", ""),
+        )
+    }.sortedBy { it.time }
+
+    fun saveBuses(list: List<Bus>) = put("buses", list.map {
+        JSONObject().put("id", it.id).put("time", it.time.toString())
+            .put("dest", it.destination.name).put("memo", it.memo)
+    })
+
+    fun addBus(time: LocalTime, dest: Destination, memo: String) =
+        saveBuses(buses() + Bus(UUID.randomUUID().toString(), time, dest, memo))
+
+    fun deleteBus(id: String) = saveBuses(buses().filterNot { it.id == id })
+
+    // ---------- weekday defaults ----------
+    fun weekdayDefaults(): Map<DayOfWeek, WeekdayDefault> {
+        val stored = arr("weekdays").associate {
+            val d = DayOfWeek.valueOf(it.getString("day"))
+            d to WeekdayDefault(
+                day = d,
+                wakeTime = it.optString("wake").takeIf { s -> s.isNotEmpty() }?.let(LocalTime::parse),
+                plan = runCatching { PlanType.valueOf(it.optString("plan")) }.getOrDefault(PlanType.AUTO),
+                busId = it.optString("bus").takeIf { s -> s.isNotEmpty() },
+                shower = it.optBoolean("shower", true),
+            )
+        }
+        return DayOfWeek.entries.associateWith { stored[it] ?: WeekdayDefault(it) }
+    }
+
+    fun saveWeekdayDefault(w: WeekdayDefault) {
+        val all = weekdayDefaults().toMutableMap()
+        all[w.day] = w
+        put("weekdays", all.values.map {
+            JSONObject().put("day", it.day.name).put("wake", it.wakeTime?.toString() ?: "")
+                .put("plan", it.plan.name).put("bus", it.busId ?: "").put("shower", it.shower)
+        })
+    }
+
+    // ---------- day overrides ----------
+    fun overrides(): Map<LocalDate, DayOverride> = arr("overrides").associate {
+        val d = LocalDate.parse(it.getString("date"))
+        d to DayOverride(
+            date = d,
+            plan = runCatching { PlanType.valueOf(it.getString("plan")) }.getOrDefault(PlanType.AUTO),
+            busId = it.optString("bus").takeIf { s -> s.isNotEmpty() },
+            wakeTime = it.optString("wake").takeIf { s -> s.isNotEmpty() }?.let(LocalTime::parse),
+            shower = optBool(it, "shower"),
+        )
+    }
+
+    fun saveOverride(o: DayOverride?, date: LocalDate) {
+        val all = overrides().toMutableMap()
+        if (o == null) all.remove(date) else all[date] = o
+        // 오래된 것은 정리
+        val cutoff = LocalDate.now().minusDays(30)
+        put("overrides", all.values.filter { it.date.isAfter(cutoff) }.map {
+            JSONObject().put("date", it.date.toString()).put("plan", it.plan.name)
+                .put("bus", it.busId ?: "").put("wake", it.wakeTime?.toString() ?: "")
+                .put("shower", it.shower?.toString() ?: "")
+        })
+    }
+
+    // ---------- records ----------
+    fun records(): List<SleepRecord> = arr("records").map {
+        SleepRecord(
+            date = LocalDate.parse(it.getString("date")),
+            bedTime = it.optString("bed").takeIf { s -> s.isNotEmpty() }?.let(LocalDateTime::parse),
+            wakeTime = it.optString("wake").takeIf { s -> s.isNotEmpty() }?.let(LocalDateTime::parse),
+            busId = it.optString("bus").takeIf { s -> s.isNotEmpty() },
+            shower = optBool(it, "shower"),
+        )
+    }.sortedByDescending { it.date }
+
+    fun saveRecord(r: SleepRecord) {
+        val all = records().filterNot { it.date == r.date } + r
+        val cutoff = LocalDate.now().minusDays(120)
+        put("records", all.filter { it.date.isAfter(cutoff) }.map {
+            JSONObject().put("date", it.date.toString())
+                .put("bed", it.bedTime?.toString() ?: "")
+                .put("wake", it.wakeTime?.toString() ?: "")
+                .put("bus", it.busId ?: "")
+                .put("shower", it.shower?.toString() ?: "")
+        })
+    }
+
+    fun deleteRecord(date: LocalDate) {
+        put("records", records().filterNot { it.date == date }.map {
+            JSONObject().put("date", it.date.toString())
+                .put("bed", it.bedTime?.toString() ?: "")
+                .put("wake", it.wakeTime?.toString() ?: "")
+                .put("bus", it.busId ?: "")
+                .put("shower", it.shower?.toString() ?: "")
+        })
+    }
+
+    // ---------- settings ----------
+    fun settings(): Settings = Settings(
+        targetSleepMinutes = prefs.getInt("targetSleep", 450),
+        fallAsleepMinutes = prefs.getInt("fallAsleep", 15),
+        cycleMinutes = prefs.getInt("cycle", 90),
+        prepShowerMinutes = prefs.getInt("prepShower", 30),
+        prepQuickMinutes = prefs.getInt("prepQuick", 10),
+        walkMinutes = prefs.getInt("walk", 7),
+        bufferMinutes = prefs.getInt("buffer", 3),
+        stopName = prefs.getString("stopName", null) ?: "한신더휴 2215동",
+        autoUpdate = prefs.getBoolean("autoUpdate", true),
+    )
+
+    fun saveSettings(s: Settings) = prefs.edit()
+        .putInt("targetSleep", s.targetSleepMinutes)
+        .putInt("fallAsleep", s.fallAsleepMinutes)
+        .putInt("cycle", s.cycleMinutes)
+        .putInt("prepShower", s.prepShowerMinutes)
+        .putInt("prepQuick", s.prepQuickMinutes)
+        .putInt("walk", s.walkMinutes)
+        .putInt("buffer", s.bufferMinutes)
+        .putString("stopName", s.stopName)
+        .putBoolean("autoUpdate", s.autoUpdate)
+        .apply()
+
+    // ---------- helpers ----------
+    private fun optBool(o: JSONObject, key: String): Boolean? = when (o.optString(key, "")) {
+        "true" -> true
+        "false" -> false
+        else -> null
+    }
+
+    private fun arr(key: String): List<JSONObject> {
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        return runCatching {
+            val a = JSONArray(raw)
+            (0 until a.length()).map { a.getJSONObject(it) }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun put(key: String, list: List<JSONObject>) {
+        val a = JSONArray()
+        list.forEach { a.put(it) }
+        prefs.edit().putString(key, a.toString()).apply()
+    }
+}

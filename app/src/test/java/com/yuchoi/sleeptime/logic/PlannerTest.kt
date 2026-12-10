@@ -1,0 +1,137 @@
+package com.yuchoi.sleeptime.logic
+
+import com.yuchoi.sleeptime.data.Bus
+import com.yuchoi.sleeptime.data.Destination
+import com.yuchoi.sleeptime.data.DayOverride
+import com.yuchoi.sleeptime.data.PlanType
+import com.yuchoi.sleeptime.data.Settings
+import com.yuchoi.sleeptime.data.SleepRecord
+import com.yuchoi.sleeptime.data.WeekdayDefault
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+
+class PlannerTest {
+    private val h1 = Bus("h1", LocalTime.of(7, 40), Destination.H1)
+    private val dsr = Bus("dsr", LocalTime.of(8, 10), Destination.DSR)
+    private val buses = listOf(dsr, h1)
+    private val settings = Settings(targetSleepMinutes = 450, fallAsleepMinutes = 15, prepShowerMinutes = 50, prepQuickMinutes = 10, walkMinutes = 7, bufferMinutes = 3) // 씻으면 총 60분
+    private fun weekdays(vararg w: WeekdayDefault) =
+        DayOfWeek.entries.associateWith { d -> w.firstOrNull { it.day == d } ?: WeekdayDefault(d) }
+
+    // 2026-12-10 은 목요일
+    private val thu = LocalDate.of(2026, 12, 10)
+    private val fri = thu.plusDays(1)
+
+    @Test
+    fun busDayBedtime() {
+        val p = Planner(buses, weekdays(WeekdayDefault(DayOfWeek.FRIDAY, null, PlanType.BUS, "h1")), emptyMap(), emptyList(), settings)
+        val r = p.recommend(fri, thu)
+        assertEquals(h1, r.bus)
+        assertEquals(LocalTime.of(6, 40), r.wakeTime)
+        // 06:40 - 7h30 - 15m = 22:55 전날
+        assertEquals(thu.atTime(22, 55), r.bedTime)
+    }
+
+    @Test
+    fun sleepNowCatchesDsrOnly() {
+        val p = Planner(buses, weekdays(), emptyMap(), emptyList(), settings)
+        // 23:20 취침 → 07:05 기상 → 08:05 준비완료 → 08:10 DSR
+        val g = p.guidanceNow(thu.atTime(23, 20))
+        assertEquals(dsr, g.catchableBus)
+        assertEquals(fri.atTime(7, 5), g.wakeAt)
+        assertTrue(g.headline.contains("DSR"))
+    }
+
+    @Test
+    fun sleepNowMissesEverything() {
+        val p = Planner(buses, weekdays(), emptyMap(), emptyList(), settings)
+        val g = p.guidanceNow(fri.atTime(1, 0)) // 08:45 기상
+        assertNull(g.catchableBus)
+        assertTrue(g.headline.contains("놓쳐요"))
+    }
+
+    @Test
+    fun plannedBusShortage() {
+        val ov = mapOf(fri to DayOverride(fri, PlanType.BUS, "h1"))
+        val p = Planner(buses, weekdays(), ov, emptyList(), settings)
+        val g = p.guidanceNow(thu.atTime(23, 20)) // 08:05 준비완료, H1 07:40
+        assertEquals(-25, g.spareForPlannedBus)
+    }
+
+    @Test
+    fun swimDayUsesLastWeekWake() {
+        val lastFri = fri.minusDays(7)
+        val rec = listOf(SleepRecord(lastFri, lastFri.minusDays(1).atTime(23, 0), lastFri.atTime(6, 30)))
+        val ov = mapOf(fri to DayOverride(fri, PlanType.SWIM))
+        val p = Planner(buses, weekdays(), ov, rec, settings)
+        val r = p.recommend(fri, thu)
+        assertEquals(PlanType.SWIM, r.plan)
+        assertNull(r.bus)
+        assertEquals(LocalTime.of(6, 30), r.wakeTime)
+        assertTrue(r.wakeReason.contains("지난주"))
+    }
+
+    @Test
+    fun prepLearnedFromRecords() {
+        val recs = (1..3).map { i ->
+            val d = thu.minusDays(i.toLong())
+            SleepRecord(d, null, d.atTime(6, 50), "h1", shower = true) // 실제로는 50분 걸림
+        }
+        val p = Planner(buses, weekdays(), emptyMap(), recs, settings)
+        assertEquals(50, p.leadMinutes(fri, thu))
+        // 안 씻는 날 기록은 없으니 기본값 10 + 7 + 3
+        val ov = mapOf(fri to DayOverride(fri, PlanType.BUS, "h1", shower = false))
+        val p2 = Planner(buses, weekdays(), ov, recs, settings)
+        assertEquals(20, p2.leadMinutes(fri, thu))
+    }
+
+    @Test
+    fun noShowerLetsYouSleepLonger() {
+        val ov = mapOf(fri to DayOverride(fri, PlanType.BUS, "h1", shower = false))
+        val p = Planner(buses, weekdays(), ov, emptyList(), settings)
+        val r = p.recommend(fri, thu)
+        // 07:40 - 20분 = 07:20 기상
+        assertEquals(LocalTime.of(7, 20), r.wakeTime)
+        assertEquals(false, r.shower)
+    }
+
+    @Test
+    fun nextMorningAfterMidnight() {
+        val p = Planner(buses, weekdays(), emptyMap(), emptyList(), settings)
+        assertEquals(thu, p.nextMorning(LocalDateTime.of(thu, LocalTime.of(1, 0))))
+        assertEquals(fri, p.nextMorning(LocalDateTime.of(thu, LocalTime.of(22, 0))))
+    }
+
+    @Test
+    fun sleepNowCycles() {
+        val p = Planner(buses, weekdays(), emptyMap(), emptyList(), settings)
+        // 22:40 누움 → 22:55 잠듦 → 5주기 06:25 / 6주기 07:55
+        val plan = p.sleepNowPlan(thu.atTime(22, 40))
+        val five = plan.options.first { it.cycles == 5 }
+        assertEquals(fri.atTime(6, 25), five.wakeAt)
+        // 씻음: 06:25 + 60 = 07:25 → H1 07:40, DSR 08:10
+        assertEquals(listOf(h1, dsr), five.showerBuses)
+        // 6주기 07:55 기상: 씻으면(60) 08:55, 안 씻으면(20) 08:15 → 둘 다 못 탐
+        val six = plan.options.first { it.cycles == 6 }
+        assertTrue(six.showerBuses.isEmpty())
+        assertTrue(six.quickBuses.isEmpty())
+        assertEquals(5, plan.bestShower?.first?.cycles)
+        assertEquals(h1, plan.bestShower?.second)
+        assertEquals(5, plan.bestQuick?.first?.cycles)
+    }
+
+    @Test
+    fun noShowerUnlocksMoreSleep() {
+        val p = Planner(buses, weekdays(), emptyMap(), emptyList(), settings)
+        // 23:20 누움 → 23:35 잠듦 → 5주기 07:05. 씻음 08:05 → DSR 08:10, 안 씻음 07:25 → H1 07:40
+        val plan = p.sleepNowPlan(thu.atTime(23, 20))
+        assertEquals(dsr, plan.bestShower?.second)
+        assertEquals(h1, plan.bestQuick?.second)
+    }
+}
