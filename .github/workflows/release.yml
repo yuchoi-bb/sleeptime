@@ -40,10 +40,10 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           ./gradlew --no-daemon testReleaseUnitTest assembleRelease \
             -PappVersionName="$VERSION" -PappVersionCode="${{ github.run_number }}"
-          cp app/build/outputs/apk/release/app-release.apk "sleeptime-$VERSION.apk"
+          cp app/build/outputs/apk/release/app-release.apk "koala-$VERSION.apk"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: sleeptime-*.apk
+          files: koala-*.apk
           generate_release_notes: true
