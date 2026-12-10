@@ -20,18 +20,43 @@ class Store(context: Context) {
             time = LocalTime.parse(it.getString("time")),
             destination = runCatching { Destination.valueOf(it.getString("dest")) }.getOrDefault(Destination.H1),
             memo = it.optString("memo", ""),
+            routeName = it.optString("route", ""),
+            firstDeparture = it.optString("first").takeIf { v -> v.isNotEmpty() }?.let(LocalTime::parse),
         )
     }.sortedBy { it.time }
 
     fun saveBuses(list: List<Bus>) = put("buses", list.map {
         JSONObject().put("id", it.id).put("time", it.time.toString())
             .put("dest", it.destination.name).put("memo", it.memo)
+            .put("route", it.routeName).put("first", it.firstDeparture?.toString() ?: "")
     })
 
     fun addBus(time: LocalTime, dest: Destination, memo: String) =
         saveBuses(buses() + Bus(UUID.randomUUID().toString(), time, dest, memo))
 
     fun deleteBus(id: String) = saveBuses(buses().filterNot { it.id == id })
+
+    /** 같은 노선 + 같은 최초 출발이면 갱신, 아니면 추가. 저장된 버스를 돌려줌 */
+    fun upsertSharedBus(routeName: String, firstDeparture: LocalTime, boarding: LocalTime, dest: Destination): Bus {
+        val list = buses()
+        val existing = list.firstOrNull { it.routeName == routeName && it.firstDeparture == firstDeparture }
+        val bus = (existing ?: Bus(UUID.randomUUID().toString(), boarding, dest)).copy(
+            time = boarding, destination = dest, routeName = routeName, firstDeparture = firstDeparture,
+            memo = routeName,
+        )
+        saveBuses(list.filterNot { it.id == bus.id } + bus)
+        return bus
+    }
+
+    /** 노선별 '최초 출발 → 우리 정류장' 소요(분). 공유받을 때마다 학습 */
+    fun routeOffset(routeName: String): Int? =
+        prefs.getInt("offset:$routeName", -1).takeIf { it >= 0 }
+
+    fun saveRouteOffset(routeName: String, minutes: Int) =
+        prefs.edit().putInt("offset:$routeName", minutes).apply()
+
+    /** 지금까지 기억한 노선 이름들 */
+    fun routeNames(): List<String> = buses().map { it.routeName }.filter { it.isNotEmpty() }.distinct()
 
     // ---------- weekday defaults ----------
     fun weekdayDefaults(): Map<DayOfWeek, WeekdayDefault> {

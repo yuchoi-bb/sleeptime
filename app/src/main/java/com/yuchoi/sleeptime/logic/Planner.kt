@@ -16,7 +16,7 @@ import java.time.format.DateTimeFormatter
 fun LocalTime.hm(): String = format(DateTimeFormatter.ofPattern("HH:mm"))
 fun LocalDateTime.hm(): String = toLocalTime().hm()
 fun DayOfWeek.ko(): String = "월화수목금토일"[value - 1].toString()
-fun Bus.label(): String = "${time.hm()} ${destination.label}"
+fun Bus.label(): String = firstDeparture?.let { "${it.hm()}노선 ${destination.label}" } ?: "${time.hm()} ${destination.label}"
 fun minutesText(m: Int): String {
     val h = m / 60
     val mm = m % 60
@@ -131,7 +131,7 @@ class Planner(
         fun leads(shower: Boolean) = week.filter { it.shower == shower }.mapNotNull { r ->
             val w = r.wakeTime ?: return@mapNotNull null
             val bus = r.busId?.let { id -> buses.firstOrNull { it.id == id } } ?: return@mapNotNull null
-            Duration.between(w.toLocalTime(), bus.time).toMinutes().toInt().takeIf { it in 5..180 }
+            Duration.between(w.toLocalTime(), boardBy(bus)).toMinutes().toInt().takeIf { it in 5..180 }
         }
 
         val wakes = week.mapNotNull { it.wakeTime }
@@ -191,7 +191,7 @@ class Planner(
                 if (wake.toLocalDate() != morning) return emptyList()
                 val ready = wake.plusMinutes(lead.toLong())
                 if (ready.toLocalDate() != morning) return emptyList()
-                return sortedBuses.filter { !it.time.isBefore(ready.toLocalTime()) }
+                return sortedBuses.filter { !boardBy(it).isBefore(ready.toLocalTime()) }
             }
             CycleOption(n, wake, sleep, catchable(leadS), catchable(leadQ))
         }
@@ -243,14 +243,24 @@ class Planner(
         }.let { base -> plan.toTarget?.let { cyclesText(it) + "\n" + base } ?: base }
     }
 
+    /**
+     * 정류장에 도착해 있어야 하는 기준 시각(여유 빼기 전).
+     * 출발지가 가까운 노선(최초 출발 → 탑승 5분 이내)은 일찍 올 수 있으므로 최초 출발 시각 기준.
+     */
+    fun boardBy(bus: Bus): LocalTime {
+        val first = bus.firstDeparture ?: return bus.time
+        val gap = Duration.between(first, bus.time).toMinutes()
+        return if (gap in 0..NEAR_ORIGIN_MINUTES) first else bus.time
+    }
+
     /** 이 버스를 타려면 집에서 나서야 하는 시각 */
-    fun leaveHomeAt(bus: Bus): LocalTime = bus.time.minusMinutes(walkAndBuffer.toLong())
+    fun leaveHomeAt(bus: Bus): LocalTime = boardBy(bus).minusMinutes(walkAndBuffer.toLong())
 
     private fun sleepNeed(): Long = (settings.targetSleepMinutes + settings.fallAsleepMinutes).toLong()
 
     /** 이 버스를 타려면 몇 시에 누워야 하는지 */
     fun bedTimeForBus(bus: Bus, date: LocalDate, today: LocalDate = date.minusDays(1)): LocalDateTime =
-        date.atTime(bus.time).minusMinutes(leadMinutes(date, today).toLong()).minusMinutes(sleepNeed())
+        date.atTime(boardBy(bus)).minusMinutes(leadMinutes(date, today).toLong()).minusMinutes(sleepNeed())
 
     fun recommend(date: LocalDate, today: LocalDate = date.minusDays(1)): DayRecommendation {
         val override = overrides[date]
@@ -283,7 +293,7 @@ class Planner(
                     bus = fallbackWake?.let { (w, _) -> firstCatchable(w, prep) } ?: sortedBuses.firstOrNull()
                 }
                 if (bus != null) {
-                    wake = bus.time.minusMinutes(prep.toLong())
+                    wake = boardBy(bus).minusMinutes(prep.toLong())
                     reason = "${bus.label()} 버스 · ${leaveHomeAt(bus).hm()} 집에서 출발 (${if (shower) "씻고" else "안 씻고"} 기상 후 ${minutesText(prep)})"
                 } else if (fallbackWake != null) {
                     wake = fallbackWake.first
@@ -308,7 +318,7 @@ class Planner(
     fun firstCatchable(wake: LocalTime, prep: Int): Bus? {
         val ready = wake.plusMinutes(prep.toLong())
         // 자정을 넘기는 경우(새벽) 단순 비교가 깨지지 않도록 아침 시간대만 고려
-        return sortedBuses.firstOrNull { !it.time.isBefore(ready) && !ready.isBefore(wake) }
+        return sortedBuses.firstOrNull { !boardBy(it).isBefore(ready) && !ready.isBefore(wake) }
     }
 
     fun nextMorning(now: LocalDateTime): LocalDate =
@@ -325,14 +335,14 @@ class Planner(
         val catchable = if (sameMorning) firstCatchable(wakeAt.toLocalTime(), prep) else null
         val ready = wakeAt.toLocalTime().plusMinutes(prep.toLong())
         val byDest = if (sameMorning) {
-            sortedBuses.filter { !it.time.isBefore(ready) }
+            sortedBuses.filter { !boardBy(it).isBefore(ready) }
                 .groupBy { it.destination.label }.mapValues { it.value.first() }
         } else emptyMap()
 
         val planned = morning.bus.takeIf { morning.plan == PlanType.BUS }
         val spare = planned?.let { b ->
             if (!sameMorning) null
-            else Duration.between(ready, b.time).toMinutes().toInt()
+            else Duration.between(ready, boardBy(b)).toMinutes().toInt()
         }
 
         val day = "${morningDate.monthValue}/${morningDate.dayOfMonth}(${morningDate.dayOfWeek.ko()})"
@@ -379,6 +389,8 @@ class Planner(
     }
 
     companion object {
+        const val NEAR_ORIGIN_MINUTES = 5L
+
         fun avgTime(times: List<LocalTime>): LocalTime {
             val avg = times.map { it.toSecondOfDay().toLong() }.average().toLong()
             return LocalTime.ofSecondOfDay(avg).withSecond(0).withNano(0)

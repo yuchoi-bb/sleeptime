@@ -69,6 +69,7 @@ import com.yuchoi.sleeptime.data.Store
 import com.yuchoi.sleeptime.data.WeekdayDefault
 import com.yuchoi.sleeptime.logic.DayRecommendation
 import com.yuchoi.sleeptime.logic.Planner
+import com.yuchoi.sleeptime.logic.ShareParser
 import com.yuchoi.sleeptime.logic.hm
 import com.yuchoi.sleeptime.logic.ko
 import com.yuchoi.sleeptime.logic.label
@@ -96,7 +97,7 @@ private class AppState(val store: Store, val context: Context) {
 }
 
 @Composable
-fun App(resumeTick: Int) {
+fun App(resumeTick: Int, sharedText: String? = null, onShareHandled: () -> Unit = {}) {
     val context = LocalContext.current
     val state = remember { AppState(Store(context), context.applicationContext) }
     var tab by remember { mutableStateOf(Tab.HOME) }
@@ -144,6 +145,12 @@ fun App(resumeTick: Int) {
                     Tab.BUS -> BusScreen(state, r)
                     Tab.LOG -> LogScreen(state, r)
                     Tab.SETTINGS -> SettingsScreen(state, r)
+                }
+            }
+            if (sharedText != null) {
+                ShareImportDialog(state, sharedText) {
+                    onShareHandled()
+                    tab = Tab.HOME
                 }
             }
         }
@@ -691,4 +698,89 @@ private fun UpdateBanner(state: AppState, resumeTick: Int) {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ 셔틀Go 공유 받기
+
+@Composable
+private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit) {
+    val trip = remember(text) { ShareParser.parse(text) }
+    val settings = remember { state.store.settings() }
+    val now = remember { LocalDateTime.now() }
+    val planner0 = remember { state.planner() }
+    val date = remember { planner0.nextMorning(now) }
+    var shower by remember { mutableStateOf(planner0.showerOn(date)) }
+    var saved by remember { mutableStateOf(false) }
+
+    if (trip == null) {
+        AlertDialog(
+            onDismissRequest = onDone,
+            title = { Text("셔틀 정보를 못 읽었어요") },
+            text = { Text("셔틀Go에서 노선 카드의 '공유'로 보내주세요.\n\n받은 내용:\n${text.take(300)}") },
+            confirmButton = { TextButton(onClick = onDone) { Text("닫기") } },
+        )
+        return
+    }
+
+    // 탑승 예상: 셔틀Go 집 출발 시각 + 도보, 없으면 최초 출발 + 노선별 학습값(기본 3분)
+    val learnedOffset = remember { state.store.routeOffset(trip.routeName) }
+    val boarding = trip.leaveAt?.plusMinutes(settings.walkMinutes.toLong())
+        ?: trip.firstDeparture.plusMinutes((learnedOffset ?: 3).toLong())
+
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text(if (saved) "🐨 ${dayText(date)} 버스 기록 완료" else "🚌 ${dayText(date)} 탈 버스로 기록할까요?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(trip.routeName, fontWeight = FontWeight.Bold)
+                Text("${trip.firstDeparture.hm()} 노선 · ${trip.destination.label}행" +
+                    (trip.destinationName?.let { " ($it)" } ?: ""))
+                Muted("${trip.stopName ?: settings.stopName} 탑승 약 ${boarding.hm()}" +
+                    (trip.arriveAt?.let { " · ${it.hm()} 도착" } ?: ""))
+                if (!saved) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("아침에 씻나요?")
+                    ShowerPicker(shower, settings.prepShowerMinutes, settings.prepQuickMinutes) { shower = it }
+                } else {
+                    val p = state.planner()
+                    val rec = p.recommend(date, now.toLocalDate())
+                    val sn = p.sleepNowPlan(LocalDateTime.now())
+                    HorizontalDivider()
+                    rec.bus?.let { b ->
+                        Text("${if (rec.shower) "🚿 씻음" else "💨 안 씻음"} · ${rec.wakeTime?.hm()} 기상 · ${p.leaveHomeAt(b).hm()} 집 출발",
+                            fontWeight = FontWeight.Bold)
+                    }
+                    sn.toTarget?.let { t ->
+                        Text("⏰ 지금 누우면 (${sn.asleepAt.hm()} 잠듦) 기상까지 " +
+                            (if (t.aligned) "약 ${t.roundedCycles}주기 ✅" else "${t.cycles}주기 ⚠️"),
+                            color = if (t.aligned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                        if (!t.aligned) {
+                            Text("🛏 ${t.alignedBedTime.hm()}에 누우면 딱 ${t.fullCycles}주기 → ${t.target.hm()} 기상",
+                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Muted("또는 지금 자고 ${t.alignedWake.hm()}에 일어나기 (${t.fullCycles}주기)")
+                        }
+                    } ?: Muted("기상 시각이 이미 지났거나 계산할 수 없어요")
+                    val other = if (rec.shower) sn.bestQuick else sn.bestShower
+                    other?.let { (o, b) ->
+                        Muted("${if (rec.shower) "💨 안 씻으면" else "🚿 씻으면"}: ${o.wakeAt.hm()} 기상(${o.cycles}주기) → ${b.label()}")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!saved) {
+                TextButton(onClick = {
+                    val bus = state.store.upsertSharedBus(trip.routeName, trip.firstDeparture, boarding, trip.destination)
+                    val off = java.time.Duration.between(trip.firstDeparture, boarding).toMinutes().toInt()
+                    if (trip.leaveAt != null && off in 0..120) state.store.saveRouteOffset(trip.routeName, off)
+                    state.store.saveOverride(DayOverride(date, PlanType.BUS, bus.id, null, shower), date)
+                    state.changed()
+                    saved = true
+                }) { Text("기록하기") }
+            } else {
+                TextButton(onClick = onDone) { Text("확인") }
+            }
+        },
+        dismissButton = { if (!saved) TextButton(onClick = onDone) { Text("취소") } },
+    )
 }

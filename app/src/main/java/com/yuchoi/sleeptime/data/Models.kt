@@ -17,6 +17,10 @@ data class Bus(
     val time: LocalTime,
     val destination: Destination,
     val memo: String = "",
+    /** 노선 이름 (예: 동탄2신도시3차(호반)_H1-DSR) */
+    val routeName: String = "",
+    /** 노선 최초 출발 시각. time 은 우리 정류장 탑승(예상) 시각 */
+    val firstDeparture: LocalTime? = null,
 )
 
 /** 그날 무엇을 하는지 */
