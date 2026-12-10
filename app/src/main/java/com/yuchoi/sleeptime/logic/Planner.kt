@@ -77,6 +77,25 @@ data class CycleOption(
     val quickBuses: List<Bus>,
 )
 
+/** 지금 자면 계획된 기상시간까지 몇 주기인지 */
+data class CyclesToWake(
+    val target: LocalDateTime,
+    val reason: String,
+    /** 예: 4.7 */
+    val cycles: Double,
+    val fullCycles: Int,
+    /** 마지막 주기에서 몇 분 지난 시점에 깨는지 */
+    val remainderMinutes: Int,
+    /** 주기 끝 근처(±10분)에 깨면 true */
+    val aligned: Boolean,
+    /** 반올림한 주기 수 (aligned 일 때 표시용) */
+    val roundedCycles: Int,
+    /** 주기를 맞추려면: 이 시각에 일어나기 (fullCycles 주기) */
+    val alignedWake: LocalDateTime,
+    /** 주기를 맞추려면: 이 시각에 눕기 (같은 기상시간, fullCycles 주기) */
+    val alignedBedTime: LocalDateTime,
+)
+
 data class SleepNowPlan(
     val now: LocalDateTime,
     val asleepAt: LocalDateTime,
@@ -86,6 +105,8 @@ data class SleepNowPlan(
     val bestShower: Pair<CycleOption, Bus>?,
     /** 안 씻는 경우 */
     val bestQuick: Pair<CycleOption, Bus>?,
+    /** 계획된 기상시간까지 주기 수 (기상시간을 알 수 없으면 null) */
+    val toTarget: CyclesToWake?,
 )
 
 class Planner(
@@ -176,8 +197,37 @@ class Planner(
         }
         fun best(pick: (CycleOption) -> List<Bus>) =
             options.filter { pick(it).isNotEmpty() }.maxByOrNull { it.cycles }?.let { it to pick(it).first() }
-        return SleepNowPlan(now, asleep, morning, options, best { it.showerBuses }, best { it.quickBuses })
+        val rec = recommend(morning, today)
+        val toTarget = rec.wakeTime?.let { w ->
+            cyclesToWake(asleep, morning.atTime(w), rec.wakeReason.ifEmpty { "계획된 기상시간" })
+        }
+        return SleepNowPlan(now, asleep, morning, options, best { it.showerBuses }, best { it.quickBuses }, toTarget)
     }
+
+    fun cyclesToWake(asleep: LocalDateTime, target: LocalDateTime, reason: String): CyclesToWake? {
+        val mins = Duration.between(asleep, target).toMinutes().toInt()
+        if (mins <= 0) return null
+        val c = settings.cycleMinutes
+        val full = mins / c
+        val rem = mins % c
+        val aligned = rem <= 10 || rem >= c - 10
+        val rounded = if (rem >= c - 10) full + 1 else full
+        return CyclesToWake(
+            target = target,
+            reason = reason,
+            cycles = Math.round(mins * 10.0 / c) / 10.0,
+            fullCycles = full,
+            remainderMinutes = rem,
+            aligned = aligned,
+            roundedCycles = rounded,
+            alignedWake = asleep.plusMinutes(full.toLong() * c),
+            alignedBedTime = target.minusMinutes(full.toLong() * c + settings.fallAsleepMinutes),
+        )
+    }
+
+    fun cyclesText(t: CyclesToWake): String =
+        if (t.aligned) "기상 ${t.target.hm()}까지 약 ${t.roundedCycles}주기 ✅ 주기 끝에 깨요"
+        else "기상 ${t.target.hm()}까지 ${t.cycles}주기 ⚠️ 깊은 잠 중에 깨요"
 
     /** 위젯/요약용 한 줄 */
     fun sleepNowSummary(plan: SleepNowPlan): String {
@@ -190,7 +240,7 @@ class Planner(
                 if (s != null && q != null) append("\n")
                 q?.let { (o, b) -> append("💨 ${o.wakeAt.hm()} 기상(${o.cycles}주기) → ${b.label()}") }
             }
-        }
+        }.let { base -> plan.toTarget?.let { cyclesText(it) + "\n" + base } ?: base }
     }
 
     /** 이 버스를 타려면 집에서 나서야 하는 시각 */

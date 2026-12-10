@@ -364,6 +364,20 @@ private fun HomeScreen(state: AppState, now: LocalDateTime, rev: Int) {
 @Composable
 private fun SleepNowCard(sn: com.yuchoi.sleeptime.logic.SleepNowPlan, now: LocalDateTime) {
     SectionCard("지금 누우면? (${sn.asleepAt.hm()} 잠듦 기준)") {
+        sn.toTarget?.let { t ->
+            Text("⏰ 기상 ${t.target.hm()}까지 ${if (t.aligned) "약 ${t.roundedCycles}" else "${t.cycles}"}주기 " +
+                "(${minutesText(java.time.Duration.between(sn.asleepAt, t.target).toMinutes().toInt())})",
+                fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Muted("기준: ${t.reason}")
+            if (t.aligned) {
+                Text("✅ 주기가 끝날 때쯤 깨서 개운할 거예요", color = MaterialTheme.colorScheme.primary)
+            } else {
+                Text("⚠️ ${t.fullCycles}주기 + ${t.remainderMinutes}분 → 깊은 잠 중에 깨요", color = MaterialTheme.colorScheme.error)
+                Muted("· ${t.alignedWake.hm()}에 일어나면 딱 ${t.fullCycles}주기")
+                Muted("· 또는 ${t.alignedBedTime.hm()}에 누우면 ${t.target.hm()} 기상이 딱 ${t.fullCycles}주기")
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         Muted("잠드는 데 걸리는 시간 후 90분 주기가 끝나는 시각에 깨는 게 개운해요")
         Spacer(Modifier.height(8.dp))
         sn.bestShower?.let { (o, b) ->

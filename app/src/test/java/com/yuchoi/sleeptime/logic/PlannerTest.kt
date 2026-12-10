@@ -134,4 +134,24 @@ class PlannerTest {
         assertEquals(dsr, plan.bestShower?.second)
         assertEquals(h1, plan.bestQuick?.second)
     }
+
+    @Test
+    fun cyclesToPlannedWake() {
+        // 금요일 H1 07:40, 씻음(총 60분) → 06:40 기상
+        val wd = weekdays(WeekdayDefault(DayOfWeek.FRIDAY, null, PlanType.BUS, "h1"))
+        val p = Planner(buses, wd, emptyMap(), emptyList(), settings)
+        // 23:10 누움 → 23:25 잠듦 → 06:40 까지 435분 = 4주기 + 75분
+        val t = p.sleepNowPlan(thu.atTime(23, 10)).toTarget!!
+        assertEquals(4, t.fullCycles)
+        assertEquals(75, t.remainderMinutes)
+        assertEquals(4.8, t.cycles, 0.001)
+        assertEquals(false, t.aligned)
+        assertEquals(fri.atTime(5, 25), t.alignedWake)
+        // 06:40 - 360 - 15 = 00:25 에 누우면 딱 4주기
+        assertEquals(fri.atTime(0, 25), t.alignedBedTime)
+        // 22:55 누움 → 23:10 잠듦 → 06:40 = 450분 = 정확히 5주기
+        val t2 = p.sleepNowPlan(thu.atTime(22, 55)).toTarget!!
+        assertEquals(true, t2.aligned)
+        assertEquals(5, t2.roundedCycles)
+    }
 }
