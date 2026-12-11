@@ -1,6 +1,6 @@
 name: Release
 
-# v1.2.3 형태의 태그를 push 하면 서명된 APK 를 만들어 GitHub Release 로 올립니다.
+# (선택) v1.2.3 형태의 태그를 직접 만들 때만 사용. 평소에는 build.yml 이 push 마다 자동 배포합니다.
 # 앱은 실행할 때 최신 Release 를 확인해서 자동으로 내려받습니다.
 on:
   push:
@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,7 +41,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           ./gradlew --no-daemon testReleaseUnitTest assembleRelease \
-            -PappVersionName="$VERSION" -PappVersionCode="${{ github.run_number }}"
+            -PappVersionName="$VERSION" -PappVersionCode="$(git rev-list --count HEAD)"
           cp app/build/outputs/apk/release/app-release.apk "koala-$VERSION.apk"
 
       - name: Create GitHub Release

@@ -5,7 +5,8 @@ plugins {
 }
 
 // CI에서 -PappVersionName=1.2.3 -PappVersionCode=42 로 넘겨줍니다.
-val appVersionName = (findProperty("appVersionName") as String?) ?: "0.1.0"
+val appVersionName = (findProperty("appVersionName") as String?)
+    ?: (rootProject.file("version.txt").takeIf { it.exists() }?.readText()?.trim()?.plus(".0") ?: "0.1.0")
 val appVersionCode = (findProperty("appVersionCode") as String?)?.toInt() ?: 1
 
 android {

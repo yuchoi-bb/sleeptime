@@ -24,7 +24,7 @@
 ## 빌드
 
 GitHub Actions(`.github/workflows/build.yml`)가 push 마다 테스트 + 디버그 APK 를 만듭니다.
-Actions 실행 결과의 `koala-debug` 아티팩트에서 APK 를 받을 수 있어요.
+push 마다 서명된 APK 가 Release 로 자동 발행됩니다 (아래 참고).
 
 로컬: Android SDK 설치 후 `./gradlew testDebugUnitTest assembleDebug`
 
@@ -33,14 +33,9 @@ Actions 실행 결과의 `koala-debug` 아티팩트에서 APK 를 받을 수 있
 앱은 실행할 때 `https://api.github.com/repos/yuchoi-bb/sleeptime/releases/latest` 를 확인해서
 현재 버전보다 새 버전이면 `.apk` 를 내려받습니다.
 
-새 버전 배포:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-→ `.github/workflows/release.yml` 이 서명된 APK 를 만들어 Release 에 올립니다.
+**push 할 때마다 자동 배포**: `.github/workflows/build.yml` 이 테스트 후 서명된 APK 를 만들어
+`v<version.txt>.<커밋 수>` (예: `v0.1.27`) Release 로 올립니다. 따로 릴리즈를 만들 필요가 없어요.
+큰 변경이 있을 때만 `version.txt` 의 앞자리(예: `0.1` → `0.2`)를 올리면 됩니다.
 
 ### 서명 키 설정 (최초 1회)
 
