@@ -37,6 +37,8 @@ data class Bus(
     val extraWalkMinutes: Int = 0,
     /** 목적지별 도착 시각 (H1·DSR 둘 다 서는 노선 등) */
     val arrivals: Map<Destination, LocalTime> = emptyMap(),
+    /** 시간표에서 제외(스케줄 계산에 안 씀). 지우지 않고 숨겨 두는 용도 */
+    val excluded: Boolean = false,
 ) {
     /** 이 버스로 갈 수 있는 목적지(H1/DSR) */
     val servedDestinations: List<Destination>

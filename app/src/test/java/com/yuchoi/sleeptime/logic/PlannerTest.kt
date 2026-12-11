@@ -175,7 +175,8 @@ class PlannerTest {
     @Test
     fun defaultTimetableOnlyH1OrDsr() {
         val list = com.yuchoi.sleeptime.data.DefaultTimetable.buses
-        assertEquals(27, list.size)
+        assertEquals(16, list.size)
+        assertTrue(list.none { it.routeName.contains("근거리") })
         assertTrue(list.all { b -> b.servedDestinations.any { it == Destination.H1 || it == Destination.DSR } })
         assertTrue(list.all { it.days == Bus.WEEKDAYS })
         assertTrue(list.none { it.routeName.endsWith("_H3-H2") })
@@ -192,5 +193,13 @@ class PlannerTest {
         assertEquals(LocalTime.of(6, 10), p.boardBy(b))
         // 06:10 - 도보 7 - 여유 3 = 06:00 집 출발
         assertEquals(LocalTime.of(6, 0), p.leaveHomeAt(b))
+    }
+
+    @Test
+    fun excludedBusIsNotScheduled() {
+        val a = Bus("a", LocalTime.of(6, 53), Destination.H1)
+        val b = Bus("b", LocalTime.of(7, 18), Destination.H1, excluded = true)
+        val p = Planner(listOf(a, b), weekdays(), emptyMap(), emptyList(), settings)
+        assertEquals(listOf(a), p.busesOn(LocalDate.of(2026, 12, 14)))
     }
 }

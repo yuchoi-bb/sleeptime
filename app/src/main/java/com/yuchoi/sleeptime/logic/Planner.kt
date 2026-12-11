@@ -117,7 +117,8 @@ class Planner(
     private val records: List<SleepRecord>,
     private val settings: Settings,
 ) {
-    private val sortedBuses = buses.sortedBy { it.time }
+    /** 시간표에서 제외한 버스는 스케줄 계산에 쓰지 않는다 */
+    private val sortedBuses = buses.filterNot { it.excluded }.sortedBy { it.time }
 
     /** 그날(아침) 운행하는 버스만 — 저장된 시간표 기준 */
     fun busesOn(date: LocalDate): List<Bus> = sortedBuses.filter { date.dayOfWeek in it.days }

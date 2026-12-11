@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -501,8 +502,10 @@ private fun BusScreen(state: AppState, rev: Int) {
             if (list.isEmpty()) item { Muted("등록된 버스가 없어요") }
             items(list, key = { "$title-${it.id}" }) { b ->
                 SectionCard {
-                    Row(Modifier.clickable { editing = b }, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clickable { editing = b }.alpha(if (b.excluded) 0.45f else 1f),
+                        verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
+                            if (b.excluded) Text("🚫 시간표에서 제외됨", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                             Text("${b.time.hm()} 탑승 · ${b.destText()}행", fontSize = 19.sp, fontWeight = FontWeight.Bold)
                             Muted(
                                 listOfNotNull(
@@ -519,6 +522,12 @@ private fun BusScreen(state: AppState, rev: Int) {
                             val wake = planner.boardBy(b).minusMinutes(prep.toLong())
                             Text("${wake.hm()} 기상 · ${planner.leaveHomeAt(b).hm()} 집 출발 · ${planner.bedTimeForBus(b, date, today).hm()} 취침",
                                 color = MaterialTheme.colorScheme.primary)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Switch(checked = !b.excluded, onCheckedChange = { on ->
+                                state.store.setExcluded(b.id, !on); state.changed()
+                            })
+                            Text(if (b.excluded) "제외" else "포함", fontSize = 11.sp)
                         }
                         IconButton(onClick = { state.store.deleteBus(b.id); state.changed() }) {
                             Icon(Icons.Filled.Delete, contentDescription = "삭제")

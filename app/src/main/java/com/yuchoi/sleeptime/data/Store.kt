@@ -35,6 +35,7 @@ class Store(context: Context) {
                 val (k, v) = kv.split('=').takeIf { p -> p.size == 2 } ?: return@mapNotNull null
                 runCatching { Destination.valueOf(k) to LocalTime.parse(v) }.getOrNull()
             }.toMap(),
+            excluded = it.optBoolean("off", false),
         )
     }.sortedBy { it.time }
 
@@ -43,7 +44,7 @@ class Store(context: Context) {
             .put("dest", it.destination.name).put("memo", it.memo)
             .put("route", it.routeName).put("first", it.firstDeparture?.toString() ?: "")
             .put("days", it.days.sortedBy { d -> d.value }.joinToString(",") { d -> d.name })
-            .put("stop", it.stopName).put("xwalk", it.extraWalkMinutes)
+            .put("stop", it.stopName).put("xwalk", it.extraWalkMinutes).put("off", it.excluded)
             .put("arr", it.arrivals.entries.joinToString(",") { (k, v) -> "${k.name}=$v" })
     })
 
@@ -55,6 +56,8 @@ class Store(context: Context) {
     fun seedDefaultTimetable() {
         if (prefs.getInt("seedVersion", 0) >= DefaultTimetable.VERSION) return
         var list = buses().filter { b ->
+            b.routeName !in DefaultTimetable.removedRoutes
+        }.filter { b ->
             b.destination == Destination.H1 || b.destination == Destination.DSR || b.destination == Destination.OTHER ||
                 b.arrivals.keys.any { it == Destination.H1 || it == Destination.DSR }
         }
@@ -63,7 +66,7 @@ class Store(context: Context) {
                 it.routeName == seed.routeName &&
                     (it.firstDeparture == seed.firstDeparture || (it.firstDeparture == null && it.time == seed.time))
             }
-            list = if (existing != null) list.map { if (it.id == existing.id) seed.copy(id = existing.id) else it }
+            list = if (existing != null) list.map { if (it.id == existing.id) seed.copy(id = existing.id, excluded = existing.excluded) else it }
             else list + seed.copy(id = UUID.randomUUID().toString())
         }
         saveBuses(list)
@@ -74,6 +77,9 @@ class Store(context: Context) {
         saveBuses(buses() + Bus(UUID.randomUUID().toString(), time, dest, memo, days = days))
 
     fun updateBus(bus: Bus) = saveBuses(buses().map { if (it.id == bus.id) bus else it })
+
+    fun setExcluded(id: String, excluded: Boolean) =
+        saveBuses(buses().map { if (it.id == id) it.copy(excluded = excluded) else it })
 
     fun deleteBus(id: String) = saveBuses(buses().filterNot { it.id == id })
 
