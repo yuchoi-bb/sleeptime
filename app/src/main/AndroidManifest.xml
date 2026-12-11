@@ -21,7 +21,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- 셔틀Go '공유' → Koala: 내일 탈 버스로 기록 -->
-            <intent-filter android:label="Koala에 내일 버스로 기록">
+            <intent-filter android:label="Koala 버스 시간표에 추가">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />

@@ -16,7 +16,8 @@ import java.time.format.DateTimeFormatter
 fun LocalTime.hm(): String = format(DateTimeFormatter.ofPattern("HH:mm"))
 fun LocalDateTime.hm(): String = toLocalTime().hm()
 fun DayOfWeek.ko(): String = "월화수목금토일"[value - 1].toString()
-fun Bus.label(): String = firstDeparture?.let { "${it.hm()}노선 ${destination.label}" } ?: "${time.hm()} ${destination.label}"
+fun Bus.destText(): String = servedDestinations.joinToString("·") { it.label }
+fun Bus.label(): String = firstDeparture?.let { "${it.hm()}노선 ${destText()}" } ?: "${time.hm()} ${destText()}"
 fun minutesText(m: Int): String {
     val h = m / 60
     val mm = m % 60
@@ -249,11 +250,14 @@ class Planner(
     /**
      * 정류장에 도착해 있어야 하는 기준 시각(여유 빼기 전).
      * 출발지가 가까운 노선(최초 출발 → 탑승 5분 이내)은 일찍 올 수 있으므로 최초 출발 시각 기준.
+     * 기본 정류장(한신더휴)이 아닌 곳에서 타면 추가 도보(extraWalkMinutes)만큼 앞당겨, 기본 정류장 기준 시각으로 환산.
      */
     fun boardBy(bus: Bus): LocalTime {
-        val first = bus.firstDeparture ?: return bus.time
-        val gap = Duration.between(first, bus.time).toMinutes()
-        return if (gap in 0..NEAR_ORIGIN_MINUTES) first else bus.time
+        val first = bus.firstDeparture
+        val gap = first?.let { Duration.between(it, bus.time).toMinutes() }
+        val at = if (first != null && gap != null && gap in 0..NEAR_ORIGIN_MINUTES) first else bus.time
+        // 기본 정류장보다 먼 정류장이면 그만큼 일찍 나서야 하므로 기준 시각을 앞당긴다
+        return at.minusMinutes(bus.extraWalkMinutes.toLong())
     }
 
     /** 이 버스를 타려면 집에서 나서야 하는 시각 */
@@ -339,8 +343,9 @@ class Planner(
         val dayBuses = busesOn(morningDate)
         val ready = wakeAt.toLocalTime().plusMinutes(prep.toLong())
         val byDest = if (sameMorning) {
-            dayBuses.filter { !boardBy(it).isBefore(ready) }
-                .groupBy { it.destination.label }.mapValues { it.value.first() }
+            val ok = dayBuses.filter { !boardBy(it).isBefore(ready) }
+            ok.flatMap { b -> b.servedDestinations.map { it.label to b } }
+                .groupBy({ it.first }, { it.second }).mapValues { it.value.first() }
         } else emptyMap()
 
         val planned = morning.bus.takeIf { morning.plan == PlanType.BUS }

@@ -171,4 +171,26 @@ class PlannerTest {
         assertEquals(monday, plan.morning)
         assertTrue(plan.options.all { o -> o.showerBuses.all { it == mon } })
     }
+
+    @Test
+    fun defaultTimetableOnlyH1OrDsr() {
+        val list = com.yuchoi.sleeptime.data.DefaultTimetable.buses
+        assertEquals(27, list.size)
+        assertTrue(list.all { b -> b.servedDestinations.any { it == Destination.H1 || it == Destination.DSR } })
+        assertTrue(list.all { it.days == Bus.WEEKDAYS })
+        assertTrue(list.none { it.routeName.endsWith("_H3-H2") })
+        val hd = list.first { it.routeName.endsWith("3차(호반)_H1-DSR") }
+        assertEquals("07:15노선 H1·DSR", hd.label())
+    }
+
+    @Test
+    fun fartherStopNeedsEarlierDeparture() {
+        // 베라체 탑승(도보 +2분), 06:12 탑승 (06:00 노선이라 탑승 시각 기준)
+        val b = Bus("v", LocalTime.of(6, 12), Destination.H1, firstDeparture = LocalTime.of(6, 0),
+            stopName = "베라체2142동", extraWalkMinutes = 2)
+        val p = Planner(listOf(b), weekdays(), emptyMap(), emptyList(), settings)
+        assertEquals(LocalTime.of(6, 10), p.boardBy(b))
+        // 06:10 - 도보 7 - 여유 3 = 06:00 집 출발
+        assertEquals(LocalTime.of(6, 0), p.leaveHomeAt(b))
+    }
 }

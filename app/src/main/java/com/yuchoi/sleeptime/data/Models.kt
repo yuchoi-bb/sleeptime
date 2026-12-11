@@ -31,7 +31,18 @@ data class Bus(
     val firstDeparture: LocalTime? = null,
     /** 운행 요일 (월요일과 화~금 시간표가 다름) */
     val days: Set<DayOfWeek> = WEEKDAYS,
+    /** 탑승 정류장 (비어 있으면 기본 정류장 = 한신더휴2215동) */
+    val stopName: String = "",
+    /** 기본 정류장보다 더 걸어야 하는 시간(분). 예: 베라체 +2, 경남아너스빌 +4 */
+    val extraWalkMinutes: Int = 0,
+    /** 목적지별 도착 시각 (H1·DSR 둘 다 서는 노선 등) */
+    val arrivals: Map<Destination, LocalTime> = emptyMap(),
 ) {
+    /** 이 버스로 갈 수 있는 목적지(H1/DSR) */
+    val servedDestinations: List<Destination>
+        get() = arrivals.keys.filter { it == Destination.H1 || it == Destination.DSR }
+            .sortedBy { it.ordinal }.ifEmpty { listOf(destination) }
+
     companion object {
         val WEEKDAYS: Set<DayOfWeek> = setOf(
             DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY,

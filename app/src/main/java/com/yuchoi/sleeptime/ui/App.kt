@@ -78,6 +78,7 @@ import com.yuchoi.sleeptime.logic.DayRecommendation
 import com.yuchoi.sleeptime.logic.Planner
 import com.yuchoi.sleeptime.logic.ShareParser
 import com.yuchoi.sleeptime.logic.hm
+import com.yuchoi.sleeptime.logic.destText
 import com.yuchoi.sleeptime.logic.ko
 import com.yuchoi.sleeptime.logic.label
 import com.yuchoi.sleeptime.logic.minutesText
@@ -232,7 +233,7 @@ private fun RecommendationText(rec: DayRecommendation) {
     when {
         rec.plan == PlanType.SWIM -> Text("🏊 수영 가는 날 · 버스 안 탐", fontWeight = FontWeight.Bold)
         rec.plan == PlanType.OFF -> Text("🛋 쉬는 날", fontWeight = FontWeight.Bold)
-        rec.bus != null -> Text("🚌 ${rec.bus.label()} 버스 (${rec.bus.destination.label} 행)", fontWeight = FontWeight.Bold)
+        rec.bus != null -> Text("🚌 ${rec.bus.label()} 버스 (${rec.bus.destText()} 행)", fontWeight = FontWeight.Bold)
     }
     if (rec.wakeTime != null && rec.bedTime != null) {
         Text("⏰ 기상 ${rec.wakeTime.hm()}  ·  🌙 권장 취침 ${rec.bedTime.hm()}", fontSize = 18.sp, fontWeight = FontWeight.Bold,
@@ -361,7 +362,7 @@ private fun HomeScreen(state: AppState, now: LocalDateTime, rev: Int) {
                         val bed = planner.bedTimeForBus(b, morning, now.toLocalDate())
                         val ok = !bed.isBefore(now)
                         Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${b.time.hm()} ${b.destination.label}행", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                            Text("${b.time.hm()} ${b.destText()}행", Modifier.weight(1f), fontWeight = FontWeight.Bold)
                             Text(
                                 "${bed.hm()}까지 자기" + if (ok) "" else " (지남)",
                                 color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
@@ -502,10 +503,15 @@ private fun BusScreen(state: AppState, rev: Int) {
                 SectionCard {
                     Row(Modifier.clickable { editing = b }, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("${b.time.hm()} 탑승 · ${b.destination.label}행", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("${b.time.hm()} 탑승 · ${b.destText()}행", fontSize = 19.sp, fontWeight = FontWeight.Bold)
                             Muted(
                                 listOfNotNull(
                                     b.firstDeparture?.let { "${it.hm()} 노선" },
+                                    b.stopName.takeIf { it.isNotEmpty() }?.let { st ->
+                                        if (b.extraWalkMinutes > 0) "$st 탑승(도보 +${b.extraWalkMinutes}분)" else "$st 탑승"
+                                    },
+                                    b.arrivals.entries.sortedBy { it.key.ordinal }.takeIf { it.isNotEmpty() }
+                                        ?.joinToString(" · ") { (d, t) -> "${d.label} ${t.hm()} 도착" },
                                     b.routeName.ifEmpty { b.memo }.takeIf { it.isNotEmpty() },
                                     daysText(b.days),
                                 ).joinToString(" · ")
@@ -564,6 +570,8 @@ private fun BusScreen(state: AppState, rev: Int) {
                             FilterChip(selected = bus.destination == d, onClick = { bus = bus.copy(destination = d) }, label = { Text("${d.label}행") })
                         }
                     }
+                    if (bus.stopName.isNotEmpty()) Text("탑승 정류장: ${bus.stopName}")
+                    MinutesRow("기본 정류장보다 더 걷는 시간", bus.extraWalkMinutes, 1, 0, 30) { bus = bus.copy(extraWalkMinutes = it) }
                     Text("운행 요일")
                     DaysPicker(bus.days) { bus = bus.copy(days = it) }
                 }

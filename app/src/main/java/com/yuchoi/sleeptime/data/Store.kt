@@ -13,6 +13,10 @@ import java.util.UUID
 class Store(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("sleeptime", Context.MODE_PRIVATE)
 
+    init {
+        seedDefaultTimetable()
+    }
+
     // ---------- buses ----------
     fun buses(): List<Bus> = arr("buses").map {
         Bus(
@@ -25,6 +29,12 @@ class Store(context: Context) {
             days = it.optString("days").takeIf { v -> v.isNotEmpty() }
                 ?.split(',')?.mapNotNull { d -> runCatching { DayOfWeek.valueOf(d) }.getOrNull() }?.toSet()
                 ?: Bus.WEEKDAYS,
+            stopName = it.optString("stop", ""),
+            extraWalkMinutes = it.optInt("xwalk", 0),
+            arrivals = it.optString("arr").split(',').mapNotNull { kv ->
+                val (k, v) = kv.split('=').takeIf { p -> p.size == 2 } ?: return@mapNotNull null
+                runCatching { Destination.valueOf(k) to LocalTime.parse(v) }.getOrNull()
+            }.toMap(),
         )
     }.sortedBy { it.time }
 
@@ -33,7 +43,32 @@ class Store(context: Context) {
             .put("dest", it.destination.name).put("memo", it.memo)
             .put("route", it.routeName).put("first", it.firstDeparture?.toString() ?: "")
             .put("days", it.days.sortedBy { d -> d.value }.joinToString(",") { d -> d.name })
+            .put("stop", it.stopName).put("xwalk", it.extraWalkMinutes)
+            .put("arr", it.arrivals.entries.joinToString(",") { (k, v) -> "${k.name}=$v" })
     })
+
+    /**
+     * 기본 시간표(셔틀Go에서 취합, H1/DSR 노선, 월~금 공통)를 넣는다. 버전마다 한 번.
+     * 같은 노선 + 같은 최초 출발이 이미 있으면 그 버스를 갱신하고,
+     * H1/DSR 어디에도 안 가는 버스(H2/H3 전용)는 시간표에서 뺀다.
+     */
+    fun seedDefaultTimetable() {
+        if (prefs.getInt("seedVersion", 0) >= DefaultTimetable.VERSION) return
+        var list = buses().filter { b ->
+            b.destination == Destination.H1 || b.destination == Destination.DSR || b.destination == Destination.OTHER ||
+                b.arrivals.keys.any { it == Destination.H1 || it == Destination.DSR }
+        }
+        DefaultTimetable.buses.forEach { seed ->
+            val existing = list.firstOrNull {
+                it.routeName == seed.routeName &&
+                    (it.firstDeparture == seed.firstDeparture || (it.firstDeparture == null && it.time == seed.time))
+            }
+            list = if (existing != null) list.map { if (it.id == existing.id) seed.copy(id = existing.id) else it }
+            else list + seed.copy(id = UUID.randomUUID().toString())
+        }
+        saveBuses(list)
+        prefs.edit().putInt("seedVersion", DefaultTimetable.VERSION).apply()
+    }
 
     fun addBus(time: LocalTime, dest: Destination, memo: String, days: Set<DayOfWeek> = Bus.WEEKDAYS) =
         saveBuses(buses() + Bus(UUID.randomUUID().toString(), time, dest, memo, days = days))
