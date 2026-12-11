@@ -111,6 +111,61 @@ object ShareParser {
         )
     }
 
+    /** 받은 문자 하나를 눈에 보이게: 일반 문자는 그대로, 특수 문자는 ⟨U+XXXX⟩ */
+    private fun visible(c: Char): String = when {
+        c == ' ' -> "·"
+        c == '\t' -> "⟨TAB⟩"
+        c == '\r' -> "⟨CR⟩"
+        c.code in 0x21..0x7E -> c.toString()
+        Character.UnicodeBlock.of(c) == Character.UnicodeBlock.HANGUL_SYLLABLES -> c.toString()
+        else -> "⟨U+%04X⟩".format(c.code)
+    }
+
+    /**
+     * 공유 받은 문자열 진단 리포트.
+     * - 원문 각 줄을 특수 문자까지 보이게 출력
+     * - 정규화 후 각 항목(노선/출발/탑승/하차/시간범위/최초출발)을 찾았는지
+     */
+    fun diagnose(text: String): String = buildString {
+        val raw = text.split('\n')
+        appendLine("== 받은 문자열 ==")
+        appendLine("길이 ${text.length}자 · ${raw.size}줄")
+        raw.forEachIndexed { i, l -> appendLine("${i + 1}: " + l.map(::visible).joinToString("")) }
+
+        val special = text.filter { c ->
+            !(c.code in 0x20..0x7E || c == '\n' || Character.UnicodeBlock.of(c) == Character.UnicodeBlock.HANGUL_SYLLABLES)
+        }.groupingBy { it }.eachCount()
+        appendLine()
+        appendLine("== 특수 문자 ==")
+        if (special.isEmpty()) appendLine("없음")
+        special.forEach { (c, n) -> appendLine("U+%04X ×%d %s".format(c.code, n, Character.getName(c.code) ?: "")) }
+
+        val lines = normalize(text).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        fun mark(ok: Boolean) = if (ok) "✅" else "❌"
+        fun find(word: String) = lines.firstNotNullOfOrNull { l -> stepRe(word).find(l)?.value }
+        appendLine()
+        appendLine("== 항목 검사 (정규화 후) ==")
+        val route = lines.firstOrNull { kindRe.containsMatchIn(it) }
+            ?: lines.firstOrNull { it.contains("_") && !headerRe.matches(it) && !urlRe.containsMatchIn(it) }
+        appendLine("${mark(route != null)} 노선: ${route ?: "-"}")
+        listOf("출발", "탑승", "하차").forEach { w -> val f = find(w); appendLine("${mark(f != null)} $w: ${f ?: "-"}") }
+        val range = lines.firstNotNullOfOrNull { rangeRe.find(it)?.value }
+        appendLine("${mark(range != null)} 시간범위: ${range ?: "-"}")
+        val fd = lines.firstNotNullOfOrNull { firstDepRe.find(it)?.value }
+        appendLine("${mark(fd != null)} 최초출발: ${fd ?: "-"}")
+        val url = lines.firstNotNullOfOrNull { urlRe.find(it)?.value }
+        appendLine("${mark(url != null)} 링크: ${url ?: "-"}")
+        appendLine()
+        appendLine("== 결과 ==")
+        val r = runCatching { parse(text) }
+        appendLine(
+            r.fold(
+                { t -> t?.let { "✅ 읽음: ${it.routeName} / 탑승 ${it.boarding} / 최초 ${it.firstDeparture} / ${it.destination}" } ?: "❌ 읽지 못함" },
+                { e -> "❌ 오류: ${e::class.simpleName}: ${e.message}" },
+            )
+        )
+    }
+
     private fun time(h: String, m: String) = LocalTime.of(h.toInt() % 24, m.toInt())
 
     private fun ampm(ap: String, h: String, m: String): LocalTime {

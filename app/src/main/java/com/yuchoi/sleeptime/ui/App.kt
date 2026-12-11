@@ -3,7 +3,14 @@
 package com.yuchoi.sleeptime.ui
 
 import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -603,6 +610,7 @@ private fun MinutesRow(label: String, value: Int, step: Int, min: Int, max: Int,
 @Composable
 private fun SettingsScreen(state: AppState, rev: Int) {
     val s = remember(rev) { state.store.settings() }
+    var showDiag by remember { mutableStateOf(false) }
     fun save(n: com.yuchoi.sleeptime.data.Settings) { state.store.saveSettings(n); state.changed() }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -627,6 +635,17 @@ private fun SettingsScreen(state: AppState, rev: Int) {
                     Switch(checked = s.autoUpdate, onCheckedChange = { save(s.copy(autoUpdate = it)) })
                 }
                 Muted("현재 버전 ${BuildConfig.VERSION_NAME} · github.com/${BuildConfig.UPDATE_REPO}")
+            }
+        }
+        item {
+            SectionCard("셔틀Go 공유 진단") {
+                val raw = state.store.lastShareRaw
+                if (raw == null) Muted("아직 공유 받은 내용이 없어요")
+                else {
+                    Muted("마지막으로 받은 공유 내용을 분석해요")
+                    OutlinedButton(onClick = { showDiag = true }) { Text("마지막 공유 진단 보기") }
+                    if (showDiag) ShareDiagnosisDialog(raw, "마지막 공유 진단") { showDiag = false }
+                }
             }
         }
     }
@@ -702,9 +721,38 @@ private fun UpdateBanner(state: AppState, resumeTick: Int) {
 
 // ------------------------------------------------------------------ 셔틀Go 공유 받기
 
+/** 공유 받은 문자열을 그대로 분석해서 보여주고 복사할 수 있게 */
+@Composable
+private fun ShareDiagnosisDialog(text: String, title: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val report = remember(text) { ShareParser.diagnose(text) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                Muted("셔틀Go 노선 카드의 '공유'로 보냈는데도 안 되면 '진단 복사'를 눌러 개발자에게 보내주세요.")
+                Spacer(Modifier.height(8.dp))
+                Text(report, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Koala 공유 진단", report))
+                Toast.makeText(context, "진단 내용을 복사했어요", Toast.LENGTH_SHORT).show()
+            }) { Text("진단 복사") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
+}
+
 @Composable
 private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit) {
-    val trip = remember(text) { ShareParser.parse(text) }
+    val trip = remember(text) {
+        state.store.lastShareRaw = text
+        runCatching { ShareParser.parse(text) }.getOrNull()
+    }
     val settings = remember { state.store.settings() }
     val now = remember { LocalDateTime.now() }
     val planner0 = remember { state.planner() }
@@ -713,17 +761,7 @@ private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit)
     var saved by remember { mutableStateOf(false) }
 
     if (trip == null) {
-        AlertDialog(
-            onDismissRequest = onDone,
-            title = { Text("셔틀 정보를 못 읽었어요") },
-            text = {
-                val odd = text.filter { c -> !(c.isLetterOrDigit() || c == ' ' || c == '\n' || c in "[]():·-_.,/*~→") }
-                    .toSet().joinToString(" ") { c -> "U+%04X".format(c.code) }
-                Text("셔틀Go에서 노선 카드의 '공유'로 보내주세요.\n\n받은 내용:\n${text.take(300)}" +
-                    if (odd.isNotEmpty()) "\n\n진단: $odd" else "")
-            },
-            confirmButton = { TextButton(onClick = onDone) { Text("닫기") } },
-        )
+        ShareDiagnosisDialog(text, title = "셔틀 정보를 못 읽었어요", onDismiss = onDone)
         return
     }
 

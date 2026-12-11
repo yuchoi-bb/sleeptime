@@ -8,6 +8,7 @@ import com.yuchoi.sleeptime.data.Settings
 import com.yuchoi.sleeptime.data.WeekdayDefault
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -124,5 +125,23 @@ class ShareParserTest {
         assertEquals("노선X_H1", t.routeName)
         assertNull(t.boarding)
         assertEquals(LocalTime.of(5, 5), t.leaveAt)
+    }
+
+    @Test
+    fun diagnoseShowsSpecialCharsAndChecks() {
+        val nb = "\u00A0"
+        val r = ShareParser.diagnose("(출근)${nb}노선X_H1\n탑승${nb}05:17${nb}정류장\n하차 05:50 화성캠퍼스H1")
+        assertTrue(r.contains("⟨U+00A0⟩"))
+        assertTrue(r.contains("U+00A0 ×3"))
+        assertTrue(r.contains("✅ 노선: (출근) 노선X_H1"))
+        assertTrue(r.contains("✅ 탑승"))
+        assertTrue(r.contains("❌ 출발"))
+        assertTrue(r.contains("✅ 읽음"))
+    }
+
+    @Test
+    fun diagnoseUnreadable() {
+        val r = ShareParser.diagnose("안녕하세요")
+        assertTrue(r.contains("❌ 읽지 못함"))
     }
 }

@@ -167,7 +167,13 @@ class Store(context: Context) {
         .putBoolean("autoUpdate", s.autoUpdate)
         .apply()
 
-    // ---------- helpers ----------
+    // ---------- 공유 진단 ----------
+    /** 마지막으로 공유 받은 원문 (진단용) */
+    var lastShareRaw: String?
+        get() = prefs.getString("lastShareRaw", null)
+        set(v) = prefs.edit().putString("lastShareRaw", v).apply()
+
+        // ---------- helpers ----------
     private fun optBool(o: JSONObject, key: String): Boolean? = when (o.optString(key, "")) {
         "true" -> true
         "false" -> false
