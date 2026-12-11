@@ -118,6 +118,9 @@ class Planner(
 ) {
     private val sortedBuses = buses.sortedBy { it.time }
 
+    /** 그날(아침) 운행하는 버스만 — 저장된 시간표 기준 */
+    fun busesOn(date: LocalDate): List<Bus> = sortedBuses.filter { date.dayOfWeek in it.days }
+
     fun stats(today: LocalDate): WeekStats {
         val from = today.minusDays(7)
         val week = records.filter { !it.date.isBefore(from) && it.date.isBefore(today.plusDays(1)) }
@@ -191,7 +194,7 @@ class Planner(
                 if (wake.toLocalDate() != morning) return emptyList()
                 val ready = wake.plusMinutes(lead.toLong())
                 if (ready.toLocalDate() != morning) return emptyList()
-                return sortedBuses.filter { !boardBy(it).isBefore(ready.toLocalTime()) }
+                return busesOn(morning).filter { !boardBy(it).isBefore(ready.toLocalTime()) }
             }
             CycleOption(n, wake, sleep, catchable(leadS), catchable(leadQ))
         }
@@ -287,10 +290,10 @@ class Planner(
 
         when (plan) {
             PlanType.BUS -> {
-                bus = busId?.let { id -> sortedBuses.firstOrNull { it.id == id } }
+                bus = busId?.let { id -> busesOn(date).firstOrNull { it.id == id } }
                 if (bus == null) {
                     // 버스를 고르지 않았으면: 기상시간으로 탈 수 있는 첫 버스, 그것도 없으면 첫 버스
-                    bus = fallbackWake?.let { (w, _) -> firstCatchable(w, prep) } ?: sortedBuses.firstOrNull()
+                    bus = fallbackWake?.let { (w, _) -> firstCatchable(w, prep, date) } ?: busesOn(date).firstOrNull()
                 }
                 if (bus != null) {
                     wake = boardBy(bus).minusMinutes(prep.toLong())
@@ -306,7 +309,7 @@ class Planner(
                     reason = fallbackWake.second
                 }
                 if (plan == PlanType.AUTO && wake != null) {
-                    bus = firstCatchable(wake, prep)
+                    bus = firstCatchable(wake, prep, date)
                 }
             }
         }
@@ -315,10 +318,10 @@ class Planner(
         return DayRecommendation(date, plan, bus, wake, reason, bed, override != null, shower, prep)
     }
 
-    fun firstCatchable(wake: LocalTime, prep: Int): Bus? {
+    fun firstCatchable(wake: LocalTime, prep: Int, date: LocalDate): Bus? {
         val ready = wake.plusMinutes(prep.toLong())
         // 자정을 넘기는 경우(새벽) 단순 비교가 깨지지 않도록 아침 시간대만 고려
-        return sortedBuses.firstOrNull { !boardBy(it).isBefore(ready) && !ready.isBefore(wake) }
+        return busesOn(date).firstOrNull { !boardBy(it).isBefore(ready) && !ready.isBefore(wake) }
     }
 
     fun nextMorning(now: LocalDateTime): LocalDate =
@@ -332,10 +335,11 @@ class Planner(
         val prep = morning.leadMinutes
 
         val sameMorning = wakeAt.toLocalDate() == morningDate
-        val catchable = if (sameMorning) firstCatchable(wakeAt.toLocalTime(), prep) else null
+        val catchable = if (sameMorning) firstCatchable(wakeAt.toLocalTime(), prep, morningDate) else null
+        val dayBuses = busesOn(morningDate)
         val ready = wakeAt.toLocalTime().plusMinutes(prep.toLong())
         val byDest = if (sameMorning) {
-            sortedBuses.filter { !boardBy(it).isBefore(ready) }
+            dayBuses.filter { !boardBy(it).isBefore(ready) }
                 .groupBy { it.destination.label }.mapValues { it.value.first() }
         } else emptyMap()
 
@@ -370,9 +374,10 @@ class Planner(
                 headline = "$day 쉬는 날 · 지금 자면 ${wakeAt.hm()} 기상"
                 detail = morning.bedTime?.let { "권장 취침 ${it.hm()}" } ?: "푹 자세요 😴"
             }
-            sortedBuses.isEmpty() -> {
+            dayBuses.isEmpty() -> {
                 headline = "지금 자면 ${wakeAt.hm()} 기상"
-                detail = morning.bedTime?.let { "권장 취침 ${it.hm()} · 버스를 등록해 보세요" } ?: "버스를 등록해 보세요"
+                val why = if (sortedBuses.isEmpty()) "셔틀Go에서 시간표를 공유해 주세요" else "$day 운행 버스 없음"
+                detail = morning.bedTime?.let { "권장 취침 ${it.hm()} · $why" } ?: why
             }
             planned != null && spare != null -> {
                 headline = if (spare >= 0) "지금 자면 ${planned.label()} 버스 OK ✅"
@@ -393,7 +398,7 @@ class Planner(
             }
             else -> {
                 headline = "지금 자면 아침 버스를 모두 놓쳐요 ⚠️"
-                detail = "${wakeAt.hm()} 기상 · 마지막 버스 ${sortedBuses.last().label()}"
+                detail = "${wakeAt.hm()} 기상 · 마지막 버스 ${dayBuses.last().label()}"
             }
         }
 

@@ -29,7 +29,16 @@ data class Bus(
     val routeName: String = "",
     /** 노선 최초 출발 시각. time 은 우리 정류장 탑승(예상) 시각 */
     val firstDeparture: LocalTime? = null,
-)
+    /** 운행 요일 (월요일과 화~금 시간표가 다름) */
+    val days: Set<DayOfWeek> = WEEKDAYS,
+) {
+    companion object {
+        val WEEKDAYS: Set<DayOfWeek> = setOf(
+            DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY,
+        )
+        val TUE_FRI: Set<DayOfWeek> = WEEKDAYS - DayOfWeek.MONDAY
+    }
+}
 
 /** 그날 무엇을 하는지 */
 enum class PlanType(val label: String) {

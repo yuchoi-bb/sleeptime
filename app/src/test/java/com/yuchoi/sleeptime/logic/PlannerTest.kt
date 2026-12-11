@@ -154,4 +154,21 @@ class PlannerTest {
         assertEquals(true, t2.aligned)
         assertEquals(5, t2.roundedCycles)
     }
+
+    @Test
+    fun timetableByWeekday() {
+        // 월요일 전용 06:30 H1, 화~금 07:40 H1
+        val mon = Bus("mon", LocalTime.of(6, 30), Destination.H1, days = setOf(DayOfWeek.MONDAY))
+        val tf = Bus("tf", LocalTime.of(7, 40), Destination.H1, days = Bus.TUE_FRI)
+        val p = Planner(listOf(mon, tf), weekdays(), emptyMap(), emptyList(), settings)
+        val monday = LocalDate.of(2026, 12, 14)
+        val tuesday = monday.plusDays(1)
+        assertEquals(listOf(mon), p.busesOn(monday))
+        assertEquals(listOf(tf), p.busesOn(tuesday))
+        assertTrue(p.busesOn(LocalDate.of(2026, 12, 12)).isEmpty()) // 토요일
+        // 일요일 밤 22:00 누우면 월요일 버스 기준
+        val plan = p.sleepNowPlan(LocalDate.of(2026, 12, 13).atTime(22, 0))
+        assertEquals(monday, plan.morning)
+        assertTrue(plan.options.all { o -> o.showerBuses.all { it == mon } })
+    }
 }

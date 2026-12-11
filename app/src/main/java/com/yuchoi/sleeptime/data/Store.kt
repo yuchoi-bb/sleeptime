@@ -22,6 +22,9 @@ class Store(context: Context) {
             memo = it.optString("memo", ""),
             routeName = it.optString("route", ""),
             firstDeparture = it.optString("first").takeIf { v -> v.isNotEmpty() }?.let(LocalTime::parse),
+            days = it.optString("days").takeIf { v -> v.isNotEmpty() }
+                ?.split(',')?.mapNotNull { d -> runCatching { DayOfWeek.valueOf(d) }.getOrNull() }?.toSet()
+                ?: Bus.WEEKDAYS,
         )
     }.sortedBy { it.time }
 
@@ -29,15 +32,26 @@ class Store(context: Context) {
         JSONObject().put("id", it.id).put("time", it.time.toString())
             .put("dest", it.destination.name).put("memo", it.memo)
             .put("route", it.routeName).put("first", it.firstDeparture?.toString() ?: "")
+            .put("days", it.days.sortedBy { d -> d.value }.joinToString(",") { d -> d.name })
     })
 
-    fun addBus(time: LocalTime, dest: Destination, memo: String) =
-        saveBuses(buses() + Bus(UUID.randomUUID().toString(), time, dest, memo))
+    fun addBus(time: LocalTime, dest: Destination, memo: String, days: Set<DayOfWeek> = Bus.WEEKDAYS) =
+        saveBuses(buses() + Bus(UUID.randomUUID().toString(), time, dest, memo, days = days))
+
+    fun updateBus(bus: Bus) = saveBuses(buses().map { if (it.id == bus.id) bus else it })
 
     fun deleteBus(id: String) = saveBuses(buses().filterNot { it.id == id })
 
-    /** 같은 노선 + 같은 최초 출발이면 갱신, 아니면 추가. 저장된 버스를 돌려줌 */
-    fun upsertSharedBus(routeName: String, firstDeparture: LocalTime?, boarding: LocalTime, dest: Destination): Bus {
+    /** 같은 노선 + 같은 최초 출발(없으면 같은 탑승 시각)이면 갱신, 아니면 시간표에 추가. */
+    fun findSharedBus(routeName: String, firstDeparture: LocalTime?, boarding: LocalTime): Bus? =
+        buses().firstOrNull {
+            it.routeName == routeName &&
+                (if (firstDeparture != null) it.firstDeparture == firstDeparture else it.time == boarding)
+        }
+
+    fun upsertSharedBus(
+        routeName: String, firstDeparture: LocalTime?, boarding: LocalTime, dest: Destination, days: Set<DayOfWeek>,
+    ): Bus {
         val list = buses()
         val existing = list.firstOrNull {
             it.routeName == routeName &&
@@ -45,7 +59,7 @@ class Store(context: Context) {
         }
         val bus = (existing ?: Bus(UUID.randomUUID().toString(), boarding, dest)).copy(
             time = boarding, destination = dest, routeName = routeName, firstDeparture = firstDeparture,
-            memo = routeName,
+            memo = routeName, days = days,
         )
         saveBuses(list.filterNot { it.id == bus.id } + bus)
         return bus

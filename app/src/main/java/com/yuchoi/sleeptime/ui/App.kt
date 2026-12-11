@@ -285,7 +285,7 @@ private fun HomeScreen(state: AppState, now: LocalDateTime, rev: Int) {
                 PlanPicker(
                     plan = g.morning.plan,
                     busId = ov?.busId ?: wd.busId.takeIf { ov == null },
-                    buses = buses,
+                    buses = planner.busesOn(morning),
                 ) { p, b ->
                     state.store.saveOverride(DayOverride(morning, p, b, ov?.wakeTime, ov?.shower), morning)
                     state.changed()
@@ -354,10 +354,10 @@ private fun HomeScreen(state: AppState, now: LocalDateTime, rev: Int) {
             }
         }
 
-        if (buses.isNotEmpty()) {
+        if (planner.busesOn(morning).isNotEmpty()) {
             item {
                 SectionCard("${dayText(morning)} 버스별 취침 시간") {
-                    buses.forEach { b ->
+                    planner.busesOn(morning).forEach { b ->
                         val bed = planner.bedTimeForBus(b, morning, now.toLocalDate())
                         val ok = !bed.isBefore(now)
                         Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -445,7 +445,7 @@ private fun WeekScreen(state: AppState, rev: Int) {
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                PlanPicker(w.plan, w.busId, buses) { p, b ->
+                PlanPicker(w.plan, w.busId, buses.filter { day in it.days }) { p, b ->
                     state.store.saveWeekdayDefault(w.copy(plan = p, busId = b)); state.changed()
                 }
                 Spacer(Modifier.height(4.dp))
@@ -469,48 +469,112 @@ private fun BusScreen(state: AppState, rev: Int) {
     val context = LocalContext.current
     val buses = remember(rev) { state.store.buses() }
     val planner = remember(rev) { state.planner() }
-    val tomorrow = LocalDate.now().plusDays(1)
-    val prep = remember(rev) { planner.leadMinutes(tomorrow, LocalDate.now()) }
-    val showerTomorrow = remember(rev) { planner.showerOn(tomorrow) }
+    val today = LocalDate.now()
     var newTime by remember { mutableStateOf(LocalTime.of(7, 30)) }
     var newDest by remember { mutableStateOf(Destination.H1) }
+    var newDays by remember { mutableStateOf(Bus.WEEKDAYS) }
     var memo by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf<Bus?>(null) }
+
+    // 요일 그룹: 월요일 / 화~금 / 그 밖
+    val groups = listOf(
+        "월요일" to DayOfWeek.MONDAY,
+        "화~금" to DayOfWeek.TUESDAY,
+        "토·일" to DayOfWeek.SATURDAY,
+    )
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            SectionCard("버스 추가") {
+            Muted("셔틀Go 노선 카드에서 '공유 → Koala' 하면 이 시간표에 추가돼요. 언제 잘지는 이 시간표로 계산해요.")
+        }
+        groups.forEach { (title, rep) ->
+            val list = buses.filter { rep in it.days || (rep == DayOfWeek.SATURDAY && DayOfWeek.SUNDAY in it.days) }
+            if (list.isEmpty() && rep == DayOfWeek.SATURDAY) return@forEach
+            val date = (1..7).map { today.plusDays(it.toLong()) }.first { it.dayOfWeek == rep }
+            val prep = planner.leadMinutes(date, today)
+            item {
+                Text("$title 시간표", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 6.dp))
+                Muted("기상→버스 ${minutesText(prep)} (${if (planner.showerOn(date)) "씻는 날" else "안 씻는 날"} 기준)")
+            }
+            if (list.isEmpty()) item { Muted("등록된 버스가 없어요") }
+            items(list, key = { "$title-${it.id}" }) { b ->
+                SectionCard {
+                    Row(Modifier.clickable { editing = b }, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${b.time.hm()} 탑승 · ${b.destination.label}행", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Muted(
+                                listOfNotNull(
+                                    b.firstDeparture?.let { "${it.hm()} 노선" },
+                                    b.routeName.ifEmpty { b.memo }.takeIf { it.isNotEmpty() },
+                                    daysText(b.days),
+                                ).joinToString(" · ")
+                            )
+                            val wake = planner.boardBy(b).minusMinutes(prep.toLong())
+                            Text("${wake.hm()} 기상 · ${planner.leaveHomeAt(b).hm()} 집 출발 · ${planner.bedTimeForBus(b, date, today).hm()} 취침",
+                                color = MaterialTheme.colorScheme.primary)
+                        }
+                        IconButton(onClick = { state.store.deleteBus(b.id); state.changed() }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "삭제")
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            SectionCard("직접 추가") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { pickTime(context, newTime) { newTime = it } }) { Text("출발 ${newTime.hm()}") }
+                    OutlinedButton(onClick = { pickTime(context, newTime) { newTime = it } }) { Text("탑승 ${newTime.hm()}") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Destination.entries.filter { it != Destination.OTHER }.forEach { d ->
                         FilterChip(selected = newDest == d, onClick = { newDest = d }, label = { Text("${d.label}행") })
                     }
                 }
-                OutlinedTextField(memo, { memo = it }, label = { Text("메모 (정류장 등, 선택)") }, singleLine = true,
+                DaysPicker(newDays) { newDays = it }
+                OutlinedTextField(memo, { memo = it }, label = { Text("메모 (노선 이름 등, 선택)") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
-                Button(onClick = {
-                    state.store.addBus(newTime, newDest, memo.trim()); memo = ""; state.changed()
+                Button(enabled = newDays.isNotEmpty(), onClick = {
+                    state.store.addBus(newTime, newDest, memo.trim(), newDays); memo = ""; state.changed()
                 }) { Text("추가") }
             }
         }
-        item { Muted("내일(${if (showerTomorrow) "씻는 날" else "안 씻는 날"}) 기상→버스 ${minutesText(prep)} (준비+도보+여유) · 수면 목표 ${minutesText(state.store.settings().targetSleepMinutes)} 기준") }
-        items(buses, key = { it.id }) { b ->
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${b.time.hm()}  ${b.destination.label}행", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        if (b.memo.isNotEmpty()) Muted(b.memo)
-                        val bed = planner.bedTimeForBus(b, tomorrow)
-                        Text("이 버스 타려면 ${b.time.minusMinutes(prep.toLong()).hm()} 기상 · ${bed.hm()}에 자야 해요",
-                            color = MaterialTheme.colorScheme.primary)
-                        Muted("${planner.leaveHomeAt(b).hm()} 집에서 출발 → ${state.store.settings().stopName} 정류장")
+    }
+
+    editing?.let { e ->
+        var bus by remember(e) { mutableStateOf(e) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("버스 수정") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (bus.routeName.isNotEmpty()) Text(bus.routeName, fontWeight = FontWeight.Bold)
+                    OutlinedButton(onClick = { pickTime(context, bus.time) { bus = bus.copy(time = it) } }) {
+                        Text("탑승 ${bus.time.hm()}")
                     }
-                    IconButton(onClick = { state.store.deleteBus(b.id); state.changed() }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "삭제")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            pickTime(context, bus.firstDeparture ?: bus.time.minusMinutes(3)) { bus = bus.copy(firstDeparture = it) }
+                        }) { Text(bus.firstDeparture?.let { "${it.hm()} 노선 (최초 출발)" } ?: "최초 출발 입력") }
+                        if (bus.firstDeparture != null) TextButton(onClick = { bus = bus.copy(firstDeparture = null) }) { Text("지우기") }
                     }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Destination.entries.filter { it != Destination.OTHER }.forEach { d ->
+                            FilterChip(selected = bus.destination == d, onClick = { bus = bus.copy(destination = d) }, label = { Text("${d.label}행") })
+                        }
+                    }
+                    Text("운행 요일")
+                    DaysPicker(bus.days) { bus = bus.copy(days = it) }
                 }
-            }
-        }
+            },
+            confirmButton = {
+                TextButton(enabled = bus.days.isNotEmpty(), onClick = {
+                    state.store.updateBus(bus); editing = null; state.changed()
+                }) { Text("저장") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("취소") } },
+        )
     }
 }
 
@@ -748,45 +812,84 @@ private fun ShareDiagnosisDialog(text: String, title: String, onDismiss: () -> U
 }
 
 @Composable
+private fun DaysPicker(days: Set<DayOfWeek>, onChange: (Set<DayOfWeek>) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(selected = days == setOf(DayOfWeek.MONDAY), onClick = { onChange(setOf(DayOfWeek.MONDAY)) }, label = { Text("월") })
+        FilterChip(selected = days == Bus.TUE_FRI, onClick = { onChange(Bus.TUE_FRI) }, label = { Text("화~금") })
+        FilterChip(selected = days == Bus.WEEKDAYS, onClick = { onChange(Bus.WEEKDAYS) }, label = { Text("월~금") })
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        DayOfWeek.entries.forEach { d ->
+            FilterChip(
+                selected = d in days,
+                onClick = { onChange(if (d in days) days - d else days + d) },
+                label = { Text(d.ko()) },
+            )
+        }
+    }
+}
+
+fun daysText(days: Set<DayOfWeek>): String = when (days) {
+    Bus.WEEKDAYS -> "월~금"
+    Bus.TUE_FRI -> "화~금"
+    DayOfWeek.entries.toSet() -> "매일"
+    else -> days.sortedBy { it.value }.joinToString("·") { it.ko() }
+}
+
+/**
+ * 셔틀Go 공유 = 버스 시간표 전달. 스케줄(내일 탈 버스)은 잡지 않고 시간표에만 추가한다.
+ * 스케줄은 저장된 시간표로 앱이 계산.
+ */
+@Composable
 private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit) {
     val trip = remember(text) {
         state.store.lastShareRaw = text
         runCatching { ShareParser.parse(text) }.getOrNull()
     }
-    val settings = remember { state.store.settings() }
-    val now = remember { LocalDateTime.now() }
-    val planner0 = remember { state.planner() }
-    val date = remember { planner0.nextMorning(now) }
-    var shower by remember { mutableStateOf(planner0.showerOn(date)) }
-    var saved by remember { mutableStateOf(false) }
-
     if (trip == null) {
         ShareDiagnosisDialog(text, title = "셔틀 정보를 못 읽었어요", onDismiss = onDone)
         return
     }
 
     val context = LocalContext.current
+    val settings = remember { state.store.settings() }
     // 노선별 '최초 출발 → 우리 정류장' 학습값
     val learnedOffset = remember { state.store.routeOffset(trip.routeName) }
     // 탑승: 공유의 '탑승' 시각 > 최초 출발 + 학습값(기본 3분) > 집 출발 + 도보
     val boarding = trip.boarding
         ?: trip.firstDeparture?.plusMinutes((learnedOffset ?: 3).toLong())
         ?: trip.leaveAt!!.plusMinutes(settings.walkMinutes.toLong())
-    // 최초 출발: 공유에 있으면 그대로, 없으면 학습값으로 추정 (직접 입력 가능)
     var firstDep by remember {
         mutableStateOf(trip.firstDeparture ?: learnedOffset?.let { boarding.minusMinutes(it.toLong()) })
     }
+    val existing = remember { state.store.findSharedBus(trip.routeName, firstDep, boarding) }
+    var days by remember { mutableStateOf(existing?.days ?: Bus.WEEKDAYS) }
+    var saved by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDone,
-        title = { Text(if (saved) "🐨 ${dayText(date)} 버스 기록 완료" else "🚌 ${dayText(date)} 탈 버스로 기록할까요?") },
+        title = {
+            Text(
+                when {
+                    saved -> "🐨 시간표에 저장했어요"
+                    existing != null -> "🚌 시간표의 버스를 갱신할까요?"
+                    else -> "🚌 버스 시간표에 추가할까요?"
+                }
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(trip.routeName, fontWeight = FontWeight.Bold)
                 Text("${trip.destination.label}행" + (trip.destinationName?.let { " ($it)" } ?: ""))
                 Muted("${trip.stopName ?: settings.stopName} 탑승 ${boarding.hm()}" +
                     (trip.arriveAt?.let { " · ${it.hm()} 도착" } ?: ""))
                 if (!saved) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("운행 요일")
+                    DaysPicker(days) { days = it }
                     Spacer(Modifier.height(4.dp))
                     Text("노선 최초 출발 시각")
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -802,48 +905,40 @@ private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit)
                             else -> "셔틀Go 카드의 'OO:OO 노선' 시각. 출발지가 가까운 노선은 이 시각 기준으로 일찍 나가도록 안내해요"
                         }
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text("아침에 씻나요?")
-                    ShowerPicker(shower, settings.prepShowerMinutes, settings.prepQuickMinutes) { shower = it }
+                    Muted("공유한 버스는 시간표에만 저장돼요. 언제 잘지는 저장된 시간표 전체로 계산해요.")
                 } else {
-                    val p = state.planner()
-                    val rec = p.recommend(date, now.toLocalDate())
-                    val sn = p.sleepNowPlan(LocalDateTime.now())
+                    Muted("${daysText(days)} 운행 · 시간표 ${state.store.buses().size}대")
                     HorizontalDivider()
-                    rec.bus?.let { b ->
-                        Text("${if (rec.shower) "🚿 씻음" else "💨 안 씻음"} · ${rec.wakeTime?.hm()} 기상 · ${p.leaveHomeAt(b).hm()} 집 출발",
-                            fontWeight = FontWeight.Bold)
+                    // 저장된 시간표 기준 안내
+                    val p = state.planner()
+                    val sn = p.sleepNowPlan(LocalDateTime.now())
+                    val n = p.busesOn(sn.morning).size
+                    Text("${dayText(sn.morning)} 운행 버스 ${n}대 기준", fontWeight = FontWeight.Bold)
+                    if (n == 0) Muted("이날은 시간표에 운행 버스가 없어요")
+                    sn.bestShower?.let { (o, b) ->
+                        Text("🚿 씻으면: ${o.wakeAt.hm()} 기상(${o.cycles}주기) → ${b.label()} (${p.leaveHomeAt(b).hm()} 집 출발)")
                     }
-                    sn.toTarget?.let { t ->
-                        Text("⏰ 지금 누우면 (${sn.asleepAt.hm()} 잠듦) 기상까지 " +
-                            (if (t.aligned) "약 ${t.roundedCycles}주기 ✅" else "${t.cycles}주기 ⚠️"),
-                            color = if (t.aligned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                        if (!t.aligned) {
-                            Text("🛏 ${t.alignedBedTime.hm()}에 누우면 딱 ${t.fullCycles}주기 → ${t.target.hm()} 기상",
-                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Muted("또는 지금 자고 ${t.alignedWake.hm()}에 일어나기 (${t.fullCycles}주기)")
-                        }
-                    } ?: Muted("기상 시각이 이미 지났거나 계산할 수 없어요")
-                    val other = if (rec.shower) sn.bestQuick else sn.bestShower
-                    other?.let { (o, b) ->
-                        Muted("${if (rec.shower) "💨 안 씻으면" else "🚿 씻으면"}: ${o.wakeAt.hm()} 기상(${o.cycles}주기) → ${b.label()}")
+                    sn.bestQuick?.let { (o, b) ->
+                        Text("💨 안 씻으면: ${o.wakeAt.hm()} 기상(${o.cycles}주기) → ${b.label()} (${p.leaveHomeAt(b).hm()} 집 출발)")
+                    }
+                    if (n > 0 && sn.bestShower == null && sn.bestQuick == null) {
+                        Muted("지금 누우면 주기에 맞춰 탈 수 있는 버스가 없어요")
                     }
                 }
             }
         },
         confirmButton = {
             if (!saved) {
-                TextButton(onClick = {
+                TextButton(enabled = days.isNotEmpty(), onClick = {
                     val fd = firstDep
-                    val bus = state.store.upsertSharedBus(trip.routeName, fd, boarding, trip.destination)
+                    state.store.upsertSharedBus(trip.routeName, fd, boarding, trip.destination, days)
                     if (fd != null && (trip.boarding != null || trip.leaveAt != null)) {
                         val off = java.time.Duration.between(fd, boarding).toMinutes().toInt()
                         if (off in 0..120) state.store.saveRouteOffset(trip.routeName, off)
                     }
-                    state.store.saveOverride(DayOverride(date, PlanType.BUS, bus.id, null, shower), date)
                     state.changed()
                     saved = true
-                }) { Text("기록하기") }
+                }) { Text(if (existing != null) "갱신" else "시간표에 추가") }
             } else {
                 TextButton(onClick = onDone) { Text("확인") }
             }
