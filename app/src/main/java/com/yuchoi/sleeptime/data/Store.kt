@@ -37,9 +37,12 @@ class Store(context: Context) {
     fun deleteBus(id: String) = saveBuses(buses().filterNot { it.id == id })
 
     /** 같은 노선 + 같은 최초 출발이면 갱신, 아니면 추가. 저장된 버스를 돌려줌 */
-    fun upsertSharedBus(routeName: String, firstDeparture: LocalTime, boarding: LocalTime, dest: Destination): Bus {
+    fun upsertSharedBus(routeName: String, firstDeparture: LocalTime?, boarding: LocalTime, dest: Destination): Bus {
         val list = buses()
-        val existing = list.firstOrNull { it.routeName == routeName && it.firstDeparture == firstDeparture }
+        val existing = list.firstOrNull {
+            it.routeName == routeName &&
+                (if (firstDeparture != null) it.firstDeparture == firstDeparture else it.time == boarding)
+        }
         val bus = (existing ?: Bus(UUID.randomUUID().toString(), boarding, dest)).copy(
             time = boarding, destination = dest, routeName = routeName, firstDeparture = firstDeparture,
             memo = routeName,

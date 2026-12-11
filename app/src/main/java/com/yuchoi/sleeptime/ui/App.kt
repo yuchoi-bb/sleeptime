@@ -474,7 +474,7 @@ private fun BusScreen(state: AppState, rev: Int) {
             SectionCard("버스 추가") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { pickTime(context, newTime) { newTime = it } }) { Text("출발 ${newTime.hm()}") }
-                    Destination.entries.forEach { d ->
+                    Destination.entries.filter { it != Destination.OTHER }.forEach { d ->
                         FilterChip(selected = newDest == d, onClick = { newDest = d }, label = { Text("${d.label}행") })
                     }
                 }
@@ -722,10 +722,17 @@ private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit)
         return
     }
 
-    // 탑승 예상: 셔틀Go 집 출발 시각 + 도보, 없으면 최초 출발 + 노선별 학습값(기본 3분)
+    val context = LocalContext.current
+    // 노선별 '최초 출발 → 우리 정류장' 학습값
     val learnedOffset = remember { state.store.routeOffset(trip.routeName) }
-    val boarding = trip.leaveAt?.plusMinutes(settings.walkMinutes.toLong())
-        ?: trip.firstDeparture.plusMinutes((learnedOffset ?: 3).toLong())
+    // 탑승: 공유의 '탑승' 시각 > 최초 출발 + 학습값(기본 3분) > 집 출발 + 도보
+    val boarding = trip.boarding
+        ?: trip.firstDeparture?.plusMinutes((learnedOffset ?: 3).toLong())
+        ?: trip.leaveAt!!.plusMinutes(settings.walkMinutes.toLong())
+    // 최초 출발: 공유에 있으면 그대로, 없으면 학습값으로 추정 (직접 입력 가능)
+    var firstDep by remember {
+        mutableStateOf(trip.firstDeparture ?: learnedOffset?.let { boarding.minusMinutes(it.toLong()) })
+    }
 
     AlertDialog(
         onDismissRequest = onDone,
@@ -733,11 +740,25 @@ private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit)
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(trip.routeName, fontWeight = FontWeight.Bold)
-                Text("${trip.firstDeparture.hm()} 노선 · ${trip.destination.label}행" +
-                    (trip.destinationName?.let { " ($it)" } ?: ""))
-                Muted("${trip.stopName ?: settings.stopName} 탑승 약 ${boarding.hm()}" +
+                Text("${trip.destination.label}행" + (trip.destinationName?.let { " ($it)" } ?: ""))
+                Muted("${trip.stopName ?: settings.stopName} 탑승 ${boarding.hm()}" +
                     (trip.arriveAt?.let { " · ${it.hm()} 도착" } ?: ""))
                 if (!saved) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("노선 최초 출발 시각")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            pickTime(context, firstDep ?: boarding.minusMinutes(3)) { firstDep = it }
+                        }) { Text(firstDep?.let { "${it.hm()} 노선" } ?: "입력 (선택)") }
+                        if (firstDep != null) TextButton(onClick = { firstDep = null }) { Text("지우기") }
+                    }
+                    Muted(
+                        when {
+                            trip.firstDeparture != null -> "공유 내용에서 읽었어요"
+                            firstDep != null -> "지난번 이 노선 기록으로 추정했어요 (탑승 ${learnedOffset}분 전)"
+                            else -> "셔틀Go 카드의 'OO:OO 노선' 시각. 출발지가 가까운 노선은 이 시각 기준으로 일찍 나가도록 안내해요"
+                        }
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text("아침에 씻나요?")
                     ShowerPicker(shower, settings.prepShowerMinutes, settings.prepQuickMinutes) { shower = it }
@@ -770,9 +791,12 @@ private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit)
         confirmButton = {
             if (!saved) {
                 TextButton(onClick = {
-                    val bus = state.store.upsertSharedBus(trip.routeName, trip.firstDeparture, boarding, trip.destination)
-                    val off = java.time.Duration.between(trip.firstDeparture, boarding).toMinutes().toInt()
-                    if (trip.leaveAt != null && off in 0..120) state.store.saveRouteOffset(trip.routeName, off)
+                    val fd = firstDep
+                    val bus = state.store.upsertSharedBus(trip.routeName, fd, boarding, trip.destination)
+                    if (fd != null && (trip.boarding != null || trip.leaveAt != null)) {
+                        val off = java.time.Duration.between(fd, boarding).toMinutes().toInt()
+                        if (off in 0..120) state.store.saveRouteOffset(trip.routeName, off)
+                    }
                     state.store.saveOverride(DayOverride(date, PlanType.BUS, bus.id, null, shower), date)
                     state.changed()
                     saved = true

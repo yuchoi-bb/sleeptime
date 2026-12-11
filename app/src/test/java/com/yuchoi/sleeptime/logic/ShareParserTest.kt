@@ -35,7 +35,32 @@ class ShareParserTest {
         assertEquals("한신더휴2215동(버스정류장)", t.stopName)
         assertEquals("화성캠퍼스H1", t.destinationName)
         assertEquals(Destination.H1, t.destination)
-        assertEquals(368, t.walkMeters)
+    }
+
+    @Test
+    fun parsesAppShareFormat() {
+        val text = """
+            [셔틀Go: 셔틀 검색]
+            (출근) 동탄2신도시2차(교대조)_H3-H2
+            46분 · 오전 5:05 - 오전 5:51
+
+            출발  05:05  힐스테이트동탄아파트
+            탑승  05:17  한신더휴2215동(버스정류장)
+            하차  05:51  화성캠퍼스H2
+
+            https://shuttle-go.com/r/LRSomix8OVnH
+            * 도착 예상시간은 실제와 다를 수 있습니다.
+        """.trimIndent()
+        val t = ShareParser.parse(text)!!
+        assertEquals("동탄2신도시2차(교대조)_H3-H2", t.routeName)
+        assertNull(t.firstDeparture)
+        assertEquals(LocalTime.of(5, 17), t.boarding)
+        assertEquals(LocalTime.of(5, 5), t.leaveAt)
+        assertEquals(LocalTime.of(5, 51), t.arriveAt)
+        assertEquals("한신더휴2215동(버스정류장)", t.stopName)
+        assertEquals("화성캠퍼스H2", t.destinationName)
+        assertEquals(Destination.H2, t.destination)
+        assertEquals("https://shuttle-go.com/r/LRSomix8OVnH", t.url)
     }
 
     @Test

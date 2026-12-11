@@ -8,7 +8,15 @@ import java.time.LocalTime
 /** 버스 목적지 */
 enum class Destination(val label: String) {
     H1("H1"),
-    DSR("DSR");
+    H2("H2"),
+    H3("H3"),
+    DSR("DSR"),
+    OTHER("기타");
+
+    companion object {
+        fun fromCode(code: String?): Destination =
+            entries.firstOrNull { it.name.equals(code, ignoreCase = true) } ?: if (code == null) H1 else OTHER
+    }
 }
 
 /** 아침 버스 */
