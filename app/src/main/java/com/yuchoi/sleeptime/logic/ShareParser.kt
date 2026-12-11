@@ -41,14 +41,22 @@ data class SharedTrip(
 object ShareParser {
     private val rangeRe = Regex("""(오전|오후)?\s*(\d{1,2}):(\d{2})\s*[-~–]\s*(오전|오후)?\s*(\d{1,2}):(\d{2})""")
     private val firstDepRe = Regex("""(\d{1,2}):(\d{2})\s*노선""")
-    private fun stepRe(word: String) = Regex("""^$word\s+(\d{1,2}):(\d{2})\s+(.+)$""")
+    private fun stepRe(word: String) = Regex("""^$word\s*:?\s*(\d{1,2}):(\d{2})\s*(.*)$""")
     private val urlRe = Regex("""https?://\S+""")
     private val destRe = Regex("""(DSR|H\d+)""", RegexOption.IGNORE_CASE)
     private val headerRe = Regex("""^\[.*]$""")
     private val kindRe = Regex("""^\((출근|퇴근|등교|하교)\)\s*""")
 
+    /** 눈에 안 보이는 문자 제거, 특수 공백(NBSP, 전각 공백 등)·탭을 일반 공백으로, 연속 공백은 하나로 */
+    fun normalize(text: String): String = text
+        .replace(Regex("[\\u200B-\\u200F\\u2060\\uFEFF\\u00AD]"), "")
+        .replace(Regex("[\\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]"), " ")
+        .replace("\r\n", "\n").replace('\r', '\n')
+        .replace("：", ":")
+        .lines().joinToString("\n") { it.replace(Regex(" {2,}"), " ").trim() }
+
     fun parse(text: String): SharedTrip? {
-        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val lines = normalize(text).lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) return null
 
         fun step(word: String): Pair<LocalTime, String>? = lines.firstNotNullOfOrNull { l ->
@@ -74,7 +82,8 @@ object ShareParser {
             ?: lines.firstOrNull { it.contains("_") && !headerRe.matches(it) && !urlRe.containsMatchIn(it) })
             ?.trim() ?: return null
 
-        if (board == null && firstDep == null) return null
+        // 탑승 시각, 최초 출발, 집 출발(→ +도보) 중 하나는 있어야 버스 시간을 정할 수 있음
+        if (board == null && firstDep == null && leaveAt == null) return null
 
         // 정류장 / 목적지
         var stop = board?.second

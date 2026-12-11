@@ -255,7 +255,7 @@ private fun HomeScreen(state: AppState, now: LocalDateTime, rev: Int) {
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
             ) {
                 Column(Modifier.padding(20.dp)) {
-                    Muted("지금 ${now.hm()} · 바로 자면")
+                    Muted(if (now.hour in 9..18) "지금 ${now.hm()}" else "지금 ${now.hm()} · 바로 자면")
                     Spacer(Modifier.height(4.dp))
                     Text(g.headline, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
@@ -716,7 +716,12 @@ private fun ShareImportDialog(state: AppState, text: String, onDone: () -> Unit)
         AlertDialog(
             onDismissRequest = onDone,
             title = { Text("셔틀 정보를 못 읽었어요") },
-            text = { Text("셔틀Go에서 노선 카드의 '공유'로 보내주세요.\n\n받은 내용:\n${text.take(300)}") },
+            text = {
+                val odd = text.filter { c -> !(c.isLetterOrDigit() || c == ' ' || c == '\n' || c in "[]():·-_.,/*~→") }
+                    .toSet().joinToString(" ") { c -> "U+%04X".format(c.code) }
+                Text("셔틀Go에서 노선 카드의 '공유'로 보내주세요.\n\n받은 내용:\n${text.take(300)}" +
+                    if (odd.isNotEmpty()) "\n\n진단: $odd" else "")
+            },
             confirmButton = { TextButton(onClick = onDone) { Text("닫기") } },
         )
         return

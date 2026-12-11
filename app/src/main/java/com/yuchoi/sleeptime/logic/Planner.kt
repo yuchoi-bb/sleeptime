@@ -349,6 +349,18 @@ class Planner(
         val headline: String
         val detail: String
         when {
+            // 낮(09~19시)에는 "지금 자면"이 의미 없으니 오늘 밤 권장 취침을 안내
+            now.hour in 9..18 -> {
+                headline = morning.bedTime?.let { "오늘 밤 권장 취침 ${it.hm()}" } ?: "아직 잘 시간이 아니에요"
+                detail = buildString {
+                    morning.wakeTime?.let { append("$day ${it.hm()} 기상") }
+                    morning.bus?.takeIf { morning.plan != PlanType.SWIM && morning.plan != PlanType.OFF }
+                        ?.let { append(" · ${it.label()} (${leaveHomeAt(it).hm()} 집 출발)") }
+                    if (morning.plan == PlanType.SWIM) append(" · 수영 가는 날")
+                    if (morning.plan == PlanType.OFF) append(" · 쉬는 날")
+                    if (isEmpty()) append("셔틀Go에서 내일 버스를 공유하거나 요일 기본 기상시간을 넣어주세요")
+                }
+            }
             morning.plan == PlanType.SWIM -> {
                 headline = "$day 수영 가는 날 · 지금 자면 ${wakeAt.hm()} 기상"
                 detail = morning.bedTime?.let { "권장 취침 ${it.hm()} (${morning.wakeTime?.hm()} 기상)" }

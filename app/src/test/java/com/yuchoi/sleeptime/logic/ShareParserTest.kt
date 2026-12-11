@@ -95,4 +95,34 @@ class ShareParserTest {
         assertEquals(LocalTime.of(6, 55), p.recommend(fri).wakeTime)
         assertEquals("07:15노선 H1", bus.label())
     }
+
+    @Test
+    fun parsesWithUnicodeSpaces() {
+        // 실제 공유: 줄맞춤에 NBSP/전각 공백/탭, 눈에 안 보이는 문자가 섞여 있을 수 있음
+        val nb = "\u00A0"
+        val text = "\uFEFF[셔틀Go: 셔틀 검색]\r\n" +
+            "(출근)${nb}동탄2신도시2차(교대조)_H1\r\n" +
+            "45분${nb}·${nb}오전${nb}5:05${nb}-${nb}오전${nb}5:50\r\n\r\n" +
+            "출발${nb}${nb}05:05${nb}${nb}힐스테이트동탄아파트\r\n" +
+            "\u200E탑승\t05:17\u3000한신더휴2215동(버스정류장)\r\n" +
+            "하차\u2002\u200205:50\u2002\u2002화성캠퍼스H1\r\n\r\n" +
+            "https://shuttle-go.com/r/QtWVc9I9hmnV\r\n" +
+            "* 도착 예상시간은 실제와 다를 수 있습니다."
+        val t = ShareParser.parse(text)!!
+        assertEquals("동탄2신도시2차(교대조)_H1", t.routeName)
+        assertEquals(LocalTime.of(5, 17), t.boarding)
+        assertEquals(LocalTime.of(5, 5), t.leaveAt)
+        assertEquals(LocalTime.of(5, 50), t.arriveAt)
+        assertEquals("한신더휴2215동(버스정류장)", t.stopName)
+        assertEquals("화성캠퍼스H1", t.destinationName)
+        assertEquals(Destination.H1, t.destination)
+    }
+
+    @Test
+    fun fallsBackToLeaveTimeWhenNoBoardingLine() {
+        val t = ShareParser.parse("[셔틀Go: 셔틀 검색]\n(출근) 노선X_H1\n45분 · 오전 5:05 - 오전 5:50")!!
+        assertEquals("노선X_H1", t.routeName)
+        assertNull(t.boarding)
+        assertEquals(LocalTime.of(5, 5), t.leaveAt)
+    }
 }
