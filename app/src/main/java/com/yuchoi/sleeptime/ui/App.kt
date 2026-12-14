@@ -239,6 +239,10 @@ private fun RecommendationText(rec: DayRecommendation) {
     if (rec.wakeTime != null && rec.bedTime != null) {
         Text("⏰ 기상 ${rec.wakeTime.hm()}  ·  🌙 권장 취침 ${rec.bedTime.hm()}", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary)
+        rec.sleepMinutes?.let { Text("😴 ${minutesText(it)} 잘 수 있어요 (잠드는 시간 제외)", fontWeight = FontWeight.Bold) }
+        rec.nextBedOptions.forEachIndexed { i, o ->
+            Text("${if (i == 0) "다음 권장" else "그다음"} ${o.bedTime.hm()} 취침 → ${minutesText(o.sleepMinutes)} (${o.cycles}주기)")
+        }
         Muted("기준: ${rec.wakeReason}")
     } else {
         Muted("정해진 기상시간이 없어요. 요일 탭에서 기본 기상시간을 넣거나 기록을 쌓아주세요.")

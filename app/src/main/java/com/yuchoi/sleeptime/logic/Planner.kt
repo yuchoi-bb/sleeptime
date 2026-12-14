@@ -52,7 +52,14 @@ data class DayRecommendation(
     val shower: Boolean,
     /** 기상 → 버스 출발까지(분) */
     val leadMinutes: Int,
+    /** 권장 취침을 놓쳤을 때 다음 권장 취침(주기 끝에 깨는 시각) */
+    val nextBedOptions: List<BedOption> = emptyList(),
+    /** 권장 취침으로 잘 수 있는 시간(분, 잠드는 시간 제외) */
+    val sleepMinutes: Int? = null,
 )
+
+/** 취침 후보: 이때 누우면 n주기(sleepMinutes) 자고 기상 */
+data class BedOption(val cycles: Int, val bedTime: LocalDateTime, val sleepMinutes: Int)
 
 /** "지금 자면?" 안내 */
 data class NowGuidance(
@@ -320,7 +327,18 @@ class Planner(
         }
 
         val bed = wake?.let { date.atTime(it).minusMinutes(sleepNeed()) }
-        return DayRecommendation(date, plan, bus, wake, reason, bed, override != null, shower, prep)
+        val next = if (wake != null && bed != null) nextBedOptions(date.atTime(wake), bed) else emptyList()
+        return DayRecommendation(date, plan, bus, wake, reason, bed, override != null, shower, prep, next,
+            sleepMinutes = bed?.let { settings.targetSleepMinutes })
+    }
+
+    /** 권장 취침 이후에 누워도 주기 끝에 깨는 다음 취침 시각들 (예: 5주기 다음 → 4주기, 3주기) */
+    fun nextBedOptions(wake: LocalDateTime, bed: LocalDateTime, count: Int = 2): List<BedOption> {
+        val c = settings.cycleMinutes
+        val maxCycles = (settings.targetSleepMinutes + c - 1) / c
+        return (maxCycles downTo 1).map { n ->
+            BedOption(n, wake.minusMinutes(n.toLong() * c + settings.fallAsleepMinutes), n * c)
+        }.filter { it.bedTime.isAfter(bed) }.take(count)
     }
 
     fun firstCatchable(wake: LocalTime, prep: Int, date: LocalDate): Bus? {

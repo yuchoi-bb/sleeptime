@@ -202,4 +202,16 @@ class PlannerTest {
         val p = Planner(listOf(a, b), weekdays(), emptyMap(), emptyList(), settings)
         assertEquals(listOf(a), p.busesOn(LocalDate.of(2026, 12, 14)))
     }
+
+    @Test
+    fun nextBedOptionsAfterRecommended() {
+        val p = Planner(emptyList(), weekdays(), emptyMap(), emptyList(), settings)
+        val wake = LocalDate.of(2026, 12, 15).atTime(5, 20)
+        val bed = wake.minusMinutes(450 + 15) // 21:35
+        val next = p.nextBedOptions(wake, bed)
+        assertEquals(listOf(4, 3), next.map { it.cycles })
+        assertEquals(LocalTime.of(23, 5), next[0].bedTime.toLocalTime())
+        assertEquals(360, next[0].sleepMinutes)
+        assertEquals(LocalTime.of(0, 35), next[1].bedTime.toLocalTime())
+    }
 }
