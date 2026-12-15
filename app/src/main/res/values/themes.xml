@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Sleeptime" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF16132B</item>
+        <item name="android:statusBarColor">#FF16132B</item>
+        <item name="android:navigationBarColor">#FF16132B</item>
+    </style>
+</resources>
