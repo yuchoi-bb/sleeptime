@@ -106,6 +106,12 @@ class Store(context: Context) {
         return bus
     }
 
+    /** 그날 아침 준비시간(분)을 직접 정한 값. 없으면 씻기 여부로 정함 */
+    fun prepMinutesOn(date: LocalDate): Int? = prefs.getInt("prep:$date", -1).takeIf { it >= 0 }
+
+    fun savePrepMinutes(date: LocalDate, minutes: Int?) =
+        prefs.edit().apply { if (minutes == null) remove("prep:$date") else putInt("prep:$date", minutes) }.apply()
+
     /** 노선별 '최초 출발 → 우리 정류장' 소요(분). 공유받을 때마다 학습 */
     fun routeOffset(routeName: String): Int? =
         prefs.getInt("offset:$routeName", -1).takeIf { it >= 0 }

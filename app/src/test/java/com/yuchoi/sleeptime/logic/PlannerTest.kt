@@ -214,4 +214,26 @@ class PlannerTest {
         assertEquals(360, next[0].sleepMinutes)
         assertEquals(LocalTime.of(0, 35), next[1].bedTime.toLocalTime())
     }
+
+    @Test
+    fun busSleepPlanLikeMockup() {
+        // 07:25 DSR, 준비 30분, 도보/여유 0 → 06:55 전 기상. 23:04 에 누우면 23:19 잠듦 → 5주기 06:49 기상
+        val s0 = settings.copy(walkMinutes = 0, bufferMinutes = 0)
+        val b = Bus("d", LocalTime.of(7, 25), Destination.DSR)
+        val p = Planner(listOf(b), weekdays(), emptyMap(), emptyList(), s0)
+        val plan = p.busSleepPlan(LocalDate.of(2026, 12, 14).atTime(23, 4), b, 30)
+        assertEquals(false, plan.early)
+        assertEquals(5, plan.cycles)
+        assertEquals(LocalTime.of(6, 49), plan.wakeAt!!.toLocalTime())
+        assertEquals(36, plan.minutesToBus)
+        assertEquals(LocalTime.of(23, 10), plan.latestBedForCycles!!.toLocalTime())
+        assertEquals(LocalTime.of(6, 55), plan.latestWake.toLocalTime())
+        assertEquals(listOf(5, 4, 3), plan.options.map { it.cycles })
+        assertEquals(listOf(LocalTime.of(6, 49), LocalTime.of(5, 19), LocalTime.of(3, 49)), plan.optionWakes.map { it.toLocalTime() })
+        // 낮에는 '오늘 밤' 기준: 목표 5주기, 06:55 기상, 23:10 취침
+        val day = p.busSleepPlan(LocalDate.of(2026, 12, 14).atTime(15, 0), b, 30)
+        assertEquals(true, day.early)
+        assertEquals(LocalTime.of(6, 55), day.wakeAt!!.toLocalTime())
+        assertEquals(LocalTime.of(23, 10), day.options.first().bedTime.toLocalTime())
+    }
 }

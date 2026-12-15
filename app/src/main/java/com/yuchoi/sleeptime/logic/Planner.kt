@@ -104,6 +104,31 @@ data class CyclesToWake(
     val alignedBedTime: LocalDateTime,
 )
 
+/** 오늘 탭: 특정 버스를 기준으로 '지금 자면 몇 주기' 계산 결과 */
+data class BusSleepPlan(
+    val bus: Bus,
+    val morning: LocalDate,
+    val prepMinutes: Int,
+    /** 이 버스를 타려면 늦어도 일어나야 하는 시각 */
+    val latestWake: LocalDateTime,
+    /** 잠드는 시각(지금+잠드는 시간, 이른 시간대면 권장 기준) */
+    val asleepAt: LocalDateTime,
+    /** 아직 이른 시간(목표 주기보다 여유가 많음) → '오늘 밤' 기준 안내 */
+    val early: Boolean,
+    /** 추천 주기 수. 0 이면 주기를 맞출 수 없음 */
+    val cycles: Int,
+    val wakeAt: LocalDateTime?,
+    val sleepMinutes: Int,
+    /** 기상 → 버스까지(분) */
+    val minutesToBus: Int?,
+    /** 이 시각까지만 누우면 cycles 주기를 지킬 수 있음 */
+    val latestBedForCycles: LocalDateTime?,
+    val targetCycles: Int,
+    /** 다른 선택: 주기 수 내림차순 (첫 번째가 추천) */
+    val options: List<BedOption>,
+    val optionWakes: List<LocalDateTime>,
+)
+
 data class SleepNowPlan(
     val now: LocalDateTime,
     val asleepAt: LocalDateTime,
@@ -184,6 +209,43 @@ class Planner(
     fun leadFor(shower: Boolean, today: LocalDate): Int {
         val st = stats(today)
         return (if (shower) st.leadShower else st.leadQuick) ?: (prepFor(shower) + walkAndBuffer)
+    }
+
+    val targetCycles: Int get() = maxOf(1, Math.round(settings.targetSleepMinutes.toDouble() / settings.cycleMinutes).toInt())
+
+    /** 이 버스를 타려면 늦어도 일어나야 하는 시각 */
+    fun latestWakeFor(bus: Bus, morning: LocalDate, prepMinutes: Int): LocalDateTime =
+        morning.atTime(boardBy(bus)).minusMinutes((prepMinutes + walkAndBuffer).toLong())
+
+    /**
+     * 오늘 탭 계산. 지금 누우면(잠드는 시간 후) 버스를 놓치지 않는 가장 많은 주기와 기상 시각.
+     * 아직 이른 시간(목표 주기보다 시간이 남음)이면 '늦어도 일어날 시각' 기준으로 목표 주기 취침 시각을 안내.
+     */
+    fun busSleepPlan(now: LocalDateTime, bus: Bus, prepMinutes: Int, maxCycles: Int = 6): BusSleepPlan {
+        val morning = nextMorning(now)
+        val c = settings.cycleMinutes.toLong()
+        val fall = settings.fallAsleepMinutes.toLong()
+        val latestWake = latestWakeFor(bus, morning, prepMinutes)
+        val asleepNow = now.plusMinutes(fall)
+        val avail = Duration.between(asleepNow, latestWake).toMinutes()
+        val possible = if (avail < 0) 0 else minOf(maxCycles.toLong(), avail / c).toInt()
+        val target = targetCycles
+        val early = possible > target
+        val n = if (early) target else possible
+        val asleep = if (early) latestWake.minusMinutes(n * c) else asleepNow
+        val wake = if (n > 0) asleep.plusMinutes(n * c) else null
+        val options = if (n == 0) emptyList() else (n downTo maxOf(1, n - 2)).map { k ->
+            val w = if (early) latestWake else asleepNow.plusMinutes(k * c)
+            BedOption(k, w.minusMinutes(k * c + fall), (k * c).toInt())
+        }
+        val optionWakes = options.map { it.bedTime.plusMinutes(it.cycles * c + fall) }
+        return BusSleepPlan(
+            bus = bus, morning = morning, prepMinutes = prepMinutes, latestWake = latestWake,
+            asleepAt = asleep, early = early, cycles = n, wakeAt = wake, sleepMinutes = (n * c).toInt(),
+            minutesToBus = wake?.let { Duration.between(it, morning.atTime(bus.time)).toMinutes().toInt() },
+            latestBedForCycles = if (n > 0) latestWake.minusMinutes(n * c + fall) else null,
+            targetCycles = target, options = options, optionWakes = optionWakes,
+        )
     }
 
     /**
